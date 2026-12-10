@@ -62,7 +62,12 @@ def get_team_from_config_file_line(line, expand_megas) -> list[Pokemon]:
         stage_added = []
     final_team = []
     for pokemon_name in current_team:
-        pokemon = Pokemon(pokemon_name, False, (pokemon_name in stage_added))
+        is_stage_added = (
+            pokemon_name in stage_added
+            or f"_{pokemon_name}" in stage_added
+            or (pokemon_name == "Air" and ("_Empty" in stage_added or "Empty" in stage_added))
+        )
+        pokemon = Pokemon(pokemon_name, False, is_stage_added)
         if pokemon not in final_team:
             final_team.append(pokemon)
         mega_name = f"{constants.MEGA_PREFIX}{pokemon.name}"

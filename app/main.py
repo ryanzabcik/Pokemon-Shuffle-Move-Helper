@@ -654,7 +654,7 @@ class ImageSelectorApp():
         image_files = sorted(image_files, key=lambda word: (word[0] != '_', word))
 
         for image_file in image_files:
-            if not image_file.startswith(constants.MEGA_PREFIX):
+            if not image_file.startswith(constants.MEGA_PREFIX) and image_file != "Air.png":
                 self.image_listbox.insert(tk.END, image_file)
 
         self.image_listbox.bind("<<ListboxSelect>>", self.update_preview_image)
@@ -667,6 +667,7 @@ class ImageSelectorApp():
             self.insert_image_widget(selected_file)
     
     def insert_image_widget(self, selected_file, disabled=False, skip_barrier=False, stage_added=False):
+        selected_file = load_from_shuffle.normalize_icon_name(selected_file)
         image_path = Path(constants.IMAGES_PATH, selected_file)  # Change this to the path of your folder
         if not image_path.suffix:
             image_path = image_path.with_suffix('.png')
@@ -1005,7 +1006,7 @@ class ImageSelectorApp():
                 label.configure(image=photo)
                 label.photo = photo
         else:
-            self.insert_image_widget(f"_Empty.png")
+            self.insert_image_widget("_Empty.png", skip_barrier=True)
             for image_widgets in self.get_selected_images_widgets_list():
                 label = image_widgets[0]
                 label_text = label.cget("text")
@@ -1074,8 +1075,7 @@ class ImageSelectorApp():
             self.strategy_combobox.set(constants.move_strategy.get(current_run.current_strategy))
             #Fix Names
             for pokemon in current_team:
-                if pokemon.name in load_from_shuffle.exception_list:
-                    pokemon.name = f"_{pokemon.name}"
+                pokemon.name = load_from_shuffle.normalize_icon_name(pokemon.name)
             for pokemon in current_team:
                 if pokemon.stage_added:
                     self.insert_image_widget(pokemon.name, skip_barrier=True, stage_added=True)
