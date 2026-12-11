@@ -172,7 +172,7 @@ For each low-confidence cell `i`:
      - Stage is identified with a hint entry containing `candidate` (either in `species` or in `generic` like `_Wood`/`_Metal`/`_Coin`/`_Fog`), **AND**
      - Visual catalog match agrees (`candidate` is Top-1, or Top-3 when `catalog_sim >= 0.70` and it's the *only* hinted disruption in Top-3 — boosting effective recall from 89.3% to ~94.6% with near-zero false positives!).
      - Action: dispatch `root.insert_image_widget(candidate_filename, stage_added=True)` on the Tkinter main thread via `root.master.after(0, ...)` + `threading.Event`, mark `current_run.has_modifications = True`, log the auto-addition (e.g., `Auto-added stage disruption 'Mareep' (Stage 012 hint + visual 0.84)`), and immediately re-classify the current board before calling Shuffle-Move.
-     - *Bonus hint for generic `has_barriers`:* If the hint table says `has_barriers: true` and Helper's `has_barrier` switch is OFF, log a warning (or optionally auto-enable for that stage if user opts in).
+     - **Auto-enable `has_barrier` when hinted:** When `adb_move` is ON and the resolved stage hint has `has_barriers: true` while Helper's `has_barrier` switch is OFF, automatically enable `has_barrier` on the Tkinter main thread (updating the UI switch, `config_utils`, and `loaded_icons_cache`, then re-scanning the board if needed) and log the change. Never auto-toggle when `adb_move` is OFF.
    - **Tier B — User Confirmation Dialog (Fallback):**
      - Triggered when the stage is unknown/unlisted in the guide, OR the visually detected Pokémon is **not** in the stage's hint list (e.g., guide inaccuracy/outdated stage), OR visual confidence is moderate (`0.66 <= catalog_sim < 0.72`).
      - Pause the loop cleanly and show a compact modal `CTkToplevel` on the Tkinter main thread displaying:
@@ -238,8 +238,8 @@ Because this only runs **once per missing barrier species** (not on every move),
 Currently [build.ps1](file:///d:/Git/Shuffle-Move-Helper/build.ps1#L13-L35) copies `assets\*` into `dist\main\assets` and zips `dist\main\*`. Unzipping a new build over the deployment folder resets `assets/icons_barrier/` and `assets/icons_extra/`, wiping user-added images.
 
 **Fix:**
-- Define a persistent user data directory outside the unzipped application folder in [constants.py](file:///d:/Git/Shuffle-Move-Helper/app/src/constants.py), e.g.:
-  - `USER_ASSETS_PATH = Path.home() / "Shuffle-Move-Helper" / "assets"` (configurable via `config.ini`, right alongside `~/Shuffle-Move/`!), containing `icons_barrier/` and `icons_extra/`.
+- Define a persistent user data directory outside the unzipped application folder in [constants.py](file:///d:/Git/Shuffle-Move-Helper/app/src/constants.py):
+  - `USER_ASSETS_PATH = Path.home() / "Shuffle-Move-Helper" / "assets"` (confirmed default, right alongside `~/Shuffle-Move/`, optionally overridable via `config.ini`), containing `icons_barrier/`, `icons_extra/`, and `learned_stage_disruptions.json`.
 - Update [classes.py](file:///d:/Git/Shuffle-Move-Helper/app/src/classes.py#L64-L79) (`Icon.populate_images`) and [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py#L773-L795) (`insert_extra_images_tooltip`) to **read from both** bundled `assets/` AND `USER_ASSETS_PATH` (deduplicated).
 - Update [icon_register.py](file:///d:/Git/Shuffle-Move-Helper/app/src/icon_register.py#L149-L158) (`save_new_icon`) and auto-captured barrier saving to **write to `USER_ASSETS_PATH`** by default (with optional "Export to repo assets" button or helper if desired).
 - Result: Running `build.ps1` and unzipping a new release **never** erases manually registered or auto-captured icons!
@@ -347,7 +347,7 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
   - New module `app/src/stage_resolver.py` (Main / EX / EB / Special Stage identification + `learned_stage_disruptions.json` cache)
   - New module `app/src/team_auto_correct.py` (catalog search, Tier A auto-add, Tier B confirmation dialog)
   - [shuffle_config_files.py](file:///d:/Git/Shuffle-Move-Helper/app/src/shuffle_config_files.py) (fix multi-stage collision in `load_stages_dict()`)
-  - [match_icons.py](file:///d:/Git/Shuffle-Move-Helper/app/src/match_icons.py) & [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py) (wire resolver & hybrid correction with **strict `adb_move == True` guard** and thread-safe UI dispatch)
+  - [match_icons.py](file:///d:/Git/Shuffle-Move-Helper/app/src/match_icons.py) & [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py) (wire resolver, auto-enabling `has_barrier` when hinted, and hybrid correction with **strict `adb_move == True` guard** and thread-safe UI dispatch)
   - [build.ps1](file:///d:/Git/Shuffle-Move-Helper/build.ps1) (verify `stage_disruptions.json` is included in `assets\*` copy — automatic since `Copy-Item assets\*` is recursive)
 
 ---
@@ -360,7 +360,7 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
    - `metal_tracker.py`: test exact stay, extra-skyfall gravity drop, disruption adding new `Metal_5`, Block Smash removing a block, manual edit preservation from `getBoard`, and rejected swipe (no decrement).
    - `barrier_utils.py`: test purity filter against known clean (`Zygarde-50.png`, `_Metal.png`) vs known shine/rotated (`Zygarde-50_2.png`, `_Metal_1.png`, `Shaymin_1.png`) images from `assets/icons_barrier`, plus synthetic multi-frame motion/shine injection.
    - `build_stage_disruptions.py` & `stage_resolver.py`: verify Main 1–580 parsing accuracy on spot-checked stages, EB level-range lookup, Special Stage `(StageName, moves)` disambiguation, and `learned_stage_disruptions.json` persistence.
-   - `team_auto_correct.py`: verify **`adb_move=False` strictly disables all auto-add and prompts**; verify Tier A auto-adds only when visual + hint agree; verify Tier B prompts and respects "Ignore for This Stage".
+   - `team_auto_correct.py`: verify **`adb_move=False` strictly disables all auto-add, prompts, and `has_barrier` auto-toggling**; verify Tier A auto-adds only when visual + hint agree; verify `has_barrier` auto-enables when hinted and `adb_move=True`; verify Tier B prompts and respects "Ignore for This Stage".
 3. **End-to-End Smoke Tests:**
    - Run `build.ps1`, unzip to a test directory, confirm user-captured icons in `~/Shuffle-Move-Helper/assets/` survive rebuild/unzip.
    - Live ADB + Shuffle-Move test on: (a) a metal-heavy Main stage (verify countdowns decrement 5→4→3→2→1→Air and manual edit sticks), (b) a Main stage with an unlisted Pokémon disruption (verify auto-add via hint table), (c) a barrier stage missing a team Pokémon's barrier icon (verify pure auto-save vs impure notification), (d) an EX stage with `adb_move=False` (verify zero automatic team changes), and (e) a Special Stage / Escalation Battle (verify `StageName` + moves resolution and learned-cache reuse).
@@ -376,9 +376,8 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
 
 ---
 
-## Open Decisions for Your Approval
+## Confirmed Design Decisions
 
-Before any implementation starts, please let me know your preference on these three small details:
-1. **Persistent User Assets location:** Is `~/Shuffle-Move-Helper/assets/` (right next to `~/Shuffle-Move/`) a good default for storing manually registered and auto-captured icons + `learned_stage_disruptions.json`, so `build.ps1` + unzip never wipes them?
-2. **Barrier purity burst vs. cross-turn check:** Taking 2 extra ADB screenshots (`~440 ms` total, only once per missing barrier Pokémon) is fastest to capture on turn 1. Would you prefer that, or zero extra screenshots (waiting 1 turn and comparing the stationary cell across consecutive turns)?
-3. **Auto-enabling `has_barrier` toggle:** When the stage hint table indicates `has_barriers: true` on a stage (and `adb_move` is ON), should Helper just log a reminder or automatically turn on `has_barrier` for that stage?
+1. **Persistent User Assets location:** Confirmed — use `~/Shuffle-Move-Helper/assets/` (right alongside `~/Shuffle-Move/`) for auto-captured/manually registered `icons_barrier/` & `icons_extra/` and `learned_stage_disruptions.json`, so `build.ps1` + unzip never wipes user assets.
+2. **Barrier purity check:** Confirmed — use the 3-frame ADB burst (2 extra screenshots spaced `~220 ms` apart, once per missing barrier species) combined with the HSV specular shine gate and rotation gate.
+3. **Auto-enabling `has_barrier`:** Confirmed — automatically enable the `has_barrier` toggle on the UI thread when `adb_move` is ON and the stage hint indicates `has_barriers: true` (never auto-toggle when `adb_move` is OFF).
