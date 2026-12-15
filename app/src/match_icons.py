@@ -361,7 +361,7 @@ def match_cell_with_icons(icons_list, cell_list, has_barriers, source, combo_is_
     timed_stage = custom_utils.is_timed_stage()
     for idx, cell in enumerate(cell_list):
         result = predict(cell, icons_list, has_barriers)
-        if not timed_stage and not combo_is_running and not current_run.last_execution_swiped and result.name in ["Fog", "_Fog"]:
+        if custom_utils.is_adb_board_enabled() and not timed_stage and not combo_is_running and not current_run.last_execution_swiped and result.name in ["Fog", "_Fog"]:
             result = update_fog_match(result, icons_list, has_barriers, idx, source)
         match_list.append(result)
     if timed_stage:
@@ -498,12 +498,36 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
     try:
         log.debug(f"Starting a new {source} execution")
         icons_list = load_icon_classes(pokemon_list, has_barriers)
-        current_screen_image = adb_utils.get_new_screenshot()
 
         current_run.is_combo_active = False
         
         if skip_shuffle_move:
             return handle_skip_shuffle_move(icons_list, forced_board_image, has_barriers, source)
+
+        if not custom_utils.is_adb_board_enabled():
+            initialize_run_flags()
+            cell_list = make_cell_list(forced_board_image)
+            match_list = match_cell_with_icons(icons_list, cell_list, has_barriers, source, False, "")
+            current_board = Board(match_list, pokemon_list, icons_list, current_run.fake_matches, "", "", "")
+            result = None
+            if (
+                current_board.pokemon_board_sequence != current_run.last_pokemon_board_sequence
+                or current_run.has_modifications
+                or source != "loop"
+                or create_image
+            ):
+                shuffle_config_files.update_shuffle_move_files(current_board, source)
+                current_run.last_pokemon_board_sequence = current_board.pokemon_board_sequence
+                result = socket_utils.loadNewBoard()
+            else:
+                log.debug("Loop Mode: Same board found")
+
+            result_image = None
+            if create_image:
+                result_image = custom_utils.make_match_image_comparison(result, match_list)
+            return MatchResult(result=result, match_image=result_image, match_list=match_list)
+
+        current_screen_image = adb_utils.get_new_screenshot()
 
         if source == "loop":
             result = verify_or_enter_stage(current_screen_image, source)

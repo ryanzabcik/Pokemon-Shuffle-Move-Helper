@@ -17,6 +17,7 @@ class BoardPositionSelectorApp():
         self.keep_open = False
         self.scale = 0.9
         self.selector_app = selector_app
+        self.selected = False
         self.master.update()
         limit_width = int(self.master.winfo_screenwidth() * 0.9)
         limit_height = int(self.master.winfo_screenheight() * 0.9)
@@ -27,6 +28,13 @@ class BoardPositionSelectorApp():
         frame = custom_utils.resize_image_to_fit(original_frame, limit_width, limit_height)
         
         self.scale = frame.shape[0] / original_frame.shape[0]
+
+        old_top_left = config_utils.config_values.get("board_top_left")
+        old_bottom_right = config_utils.config_values.get("board_bottom_right")
+        if old_top_left and old_bottom_right:
+            scaled_old_top_left = tuple(int(point * self.scale) for point in old_top_left)
+            scaled_old_bottom_right = tuple(int(point * self.scale) for point in old_bottom_right)
+            cv2.rectangle(frame, scaled_old_top_left, scaled_old_bottom_right, (0, 0, 255), 1)
 
         cv2.namedWindow("Select Rectangle")
         cv2.setMouseCallback("Select Rectangle", self.on_mouse, param=frame)
@@ -51,7 +59,8 @@ class BoardPositionSelectorApp():
                 break
 
         cv2.destroyAllWindows()
-        self.master.after(500, self.selector_app.show_current_board)
+        if self.selected and self.selector_app is not None:
+            self.master.after(500, self.selector_app.show_current_board)
 
     def on_mouse(self, event, x, y, flags, param):
         frame = param
@@ -68,19 +77,24 @@ class BoardPositionSelectorApp():
         elif event == cv2.EVENT_LBUTTONUP:
             self.rect_end = (x, y)
             self.drawing = False
-            cv2.rectangle(frame, self.rect_start, self.rect_end, (0, 255, 0), 2)
+            x0, x1 = sorted((self.rect_start[0], self.rect_end[0]))
+            y0, y1 = sorted((self.rect_start[1], self.rect_end[1]))
+            if x1 - x0 < 6 or y1 - y0 < 6:
+                return
+            cv2.rectangle(frame, (x0, y0), (x1, y1), (0, 255, 0), 2)
             cv2.imshow("Select Rectangle", frame)
             
-            top_left = tuple([int(point / self.scale) for point in self.rect_start])
-            bottom_right = tuple([int(point / self.scale) for point in self.rect_end])
+            top_left = (int(x0 / self.scale), int(y0 / self.scale))
+            bottom_right = (int(x1 / self.scale), int(y1 / self.scale))
             
             config_utils.update_config("board_top_left", top_left)
             config_utils.update_config("board_bottom_right", bottom_right)
             # screen_utils.update_screen()
             
-            log.debug(f"Top-Left Position: {top_left}")
-            log.debug(f"Bottom-Right Position: {bottom_right}")
+            log.info(f"Top-Left Position: {top_left}")
+            log.info(f"Bottom-Right Position: {bottom_right}")
             
+            self.selected = True
             self.keep_open = False
             cv2.destroyAllWindows()
 

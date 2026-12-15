@@ -95,7 +95,7 @@ def update_shuffle_move_files(current_board: Board, source=None, stage=None):
         mega_activated = MEGA_ACTIVATED
     current_board.mega_name = mega_name
     
-    if custom_utils.is_survival_mode() or current_run.current_stage == constants.RANDOM or current_run.current_stage == constants.SURVIVAL_MODE or custom_utils.is_escalation_battle():
+    if current_board.stage_name and (custom_utils.is_survival_mode() or current_run.current_stage == constants.RANDOM or current_run.current_stage == constants.SURVIVAL_MODE or custom_utils.is_escalation_battle()):
         stage = get_stage_shuffle_move_id(current_board.stage_name)
         log.info(f"Current Stage: {current_run.survival_mode_current_stage} - {current_run.survival_current_stage_info.get('Stage Text')} - {current_board.stage_name} - {current_run.remaining_moves} moves remaining")
         update_teams_file(complete_names_list, mega_name, current_board.extra_supports_list, current_run.current_stage)
@@ -179,13 +179,15 @@ def update_current_stage(current_stage):
     return
 
 def update_preferences(current_score=0, moves_left=5, escalation_stage_number=None):
-    preferences = {
-        "INTEGER STAGE_MOVES_REMAINING": moves_left,
-    }
+    preferences = {}
+    if moves_left:
+        preferences["INTEGER STAGE_MOVES_REMAINING"] = moves_left
     if current_score:
         preferences[ "INTEGER STAGE_CURRENT_SCORE"] = current_score
     if escalation_stage_number:
         preferences["INTEGER ESCALATION_LEVEL"] = escalation_stage_number
+    if not preferences:
+        return
 
     # Read existing lines from the file
     lines = custom_utils.read_text_lines(PREFERENCES_PATH)

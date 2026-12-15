@@ -134,12 +134,12 @@ class ImageSelectorApp():
 
         # btn1_1_1 = customtkinter.CTkButton(frame1_1_top, text="Board Position", command=lambda: self.show_board_position_selector_app(), image=icon, **self.tab_button_style)
         btn1_1_2 = customtkinter.CTkButton(frame1_1_top, text="Select Current Stage", command=lambda: self.show_select_current_stage(), image=icon, **self.tab_button_style)
-        btn1_1_3 = customtkinter.CTkButton(frame1_1_top, text="Get Coordinates", command=lambda: self.show_add_auto_click_icon(), image=icon, **self.tab_button_style)
+        btn1_1_3 = customtkinter.CTkButton(frame1_1_top, text="Get Coordinates", command=lambda: self.get_coordinates(), image=icon, **self.tab_button_style)
         btn1_1_4 = customtkinter.CTkButton(frame1_1_top, text="Reload ADB", command=lambda: self.update_adb_connection(), image=icon, **self.tab_button_style)
 
         # CTkToolTip(btn1_1_1, delay=0.5, message="Configure Shuffle Move Board Position")
         CTkToolTip(btn1_1_2, delay=0.5, message="Configure Current Stage for the Auto loop")
-        CTkToolTip(btn1_1_3, delay=0.5, message="Select a Square on the screen and print its coordinates")
+        CTkToolTip(btn1_1_3, delay=0.5, message="Set desktop board coordinates (ADB Board off) or get square coordinates (ADB Board on)")
         CTkToolTip(btn1_1_4, delay=0.5, message="Reload the ADB Coordinates")
 
         # btn1_1_1.pack(side=tk.LEFT)
@@ -927,6 +927,12 @@ class ImageSelectorApp():
             log.error(f"Error on widget: {image_widgets}")
             return None
 
+    def get_coordinates(self):
+        if custom_utils.is_adb_board_enabled():
+            self.show_add_auto_click_icon()
+        else:
+            self.show_board_position_selector_app()
+
     def show_board_position_selector_app(self):
         mouse_utils.BoardPositionSelectorApp(master=self.master, selector_app=self)
 
@@ -1107,7 +1113,7 @@ class ImageSelectorApp():
             self.overlay.place(x=0, y=0, relwidth=1, relheight=1)
 
     def save_screenshot(self):
-        current_screen_image = adb_utils.get_new_screenshot()
+        current_screen_image = custom_utils.capture_screen_screenshot()
         debug_folder = Path(constants.DEBUG_STAGES_IMAGE_FOLDER)
         os.makedirs(debug_folder, exist_ok=True)
         image_name = f"{time.strftime('%Y_%m_%d_%H_%M')}.jpeg"

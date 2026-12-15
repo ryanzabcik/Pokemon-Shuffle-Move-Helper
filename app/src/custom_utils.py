@@ -439,7 +439,7 @@ def capture_screen_screenshot():
     if adb_board:
         return adb_utils.get_new_screenshot()
     else:
-        return pyautogui.screenshot()
+        return pil_to_cv2(pyautogui.screenshot())
 
 
 def capture_board_screensot(save=True, return_type="cv2"):
@@ -450,18 +450,24 @@ def capture_board_screensot(save=True, return_type="cv2"):
         if return_type == "cv2":
             return img
         else:
-            return custom_utils.cv2_to_pil(img)
+            return cv2_to_pil(img)
     else:
-        x0 = get_screen().board_top_left[0]
-        x1 = get_screen().board_bottom_right[0] - get_screen().board_top_left[0]
-        y0 = get_screen().board_top_left[1]
-        y1 = get_screen().board_bottom_right[1] - get_screen().board_top_left[1]
+        board_top_left = config_utils.config_values.get("board_top_left")
+        board_bottom_right = config_utils.config_values.get("board_bottom_right")
+        if not board_top_left or not board_bottom_right:
+            raise ValueError("Board coordinates are not configured. Click 'Get Coordinates' with 'ADB Board' off to set them.")
+        x0 = board_top_left[0]
+        width = board_bottom_right[0] - board_top_left[0]
+        y0 = board_top_left[1]
+        height = board_bottom_right[1] - board_top_left[1]
+        if width <= 0 or height <= 0:
+            raise ValueError(f"Invalid board coordinates: top_left={board_top_left}, bottom_right={board_bottom_right}")
         # log.debug(f"Screenshot at: {datetime.now()}")
-        img = pyautogui.screenshot(region=(x0, y0, x1, y1))        
+        img = pyautogui.screenshot(region=(x0, y0, width, height))
         if save:
             img.save(constants.LAST_BOARD_IMAGE_PATH)
         if return_type == "cv2":
-            return custom_utils.pil_to_cv2(img)
+            return pil_to_cv2(img)
         else:
             return img
 
@@ -855,6 +861,9 @@ def is_extra_debug_active():
 
 def is_sleep_machine_enabled():
     return config_utils.config_values.get("sleep_machine")
+
+def is_adb_board_enabled():
+    return bool(config_utils.config_values.get("adb_board"))
 
 def is_adb_move_enabled():
     return config_utils.config_values.get("adb_move")
