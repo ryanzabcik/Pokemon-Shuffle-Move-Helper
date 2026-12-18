@@ -552,27 +552,79 @@ def get_end_stage_coins(original_image):
         v = "{:03}".format(int(v))
     return v
 
+def _ocr_pill_digits(original_image, r, allow_colon=False):
+    """Extract digit text (optionally including ':') from a HUD pill crop."""
+    crop = original_image[r[1]:r[3], r[0]:r[2]]
+    if crop.size == 0:
+        return ""
+    whitelist = "0123456789:" if allow_colon else "0123456789"
+
+    def _run_mask_ocr(mask, psms):
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        h_img, w_img = mask.shape
+        cleaned = np.zeros_like(mask)
+        for i in range(1, num_labels):
+            x, y, w, h, area = stats[i]
+            touches_border = (x == 0 or y == 0 or x + w >= w_img or y + h >= h_img)
+            if not touches_border and area >= 10:
+                cleaned[labels == i] = 255
+        # Fall back to the unfiltered mask if border filtering removed everything (e.g. tight crop).
+        final_mask = cleaned if np.any(cleaned) else mask
+        inv = 255 - final_mask
+        inv = cv2.copyMakeBorder(inv, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+        for psm in psms:
+            cfg = f"--psm {psm} -c tessedit_char_whitelist={whitelist}"
+            res = pytesseract.image_to_string(inv, lang='eng', config=cfg).strip()
+            if any(ch.isdigit() for ch in res):
+                return res
+        return ""
+
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    white_mask = cv2.inRange(hsv, np.array([0, 0, 200]), np.array([180, 65, 255]))
+    res = _run_mask_ocr(white_mask, (7, 6, 8))
+    if res:
+        return res
+
+    # Fallback for colored/yellow/flashing low-moves digits.
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    _, otsu_mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    res = _run_mask_ocr(otsu_mask, (7, 6))
+    if res:
+        return res
+
+    fallback = get_label_with_tuple(original_image, r)
+    if not any(ch.isdigit() for ch in fallback):
+        fallback = get_label_with_tuple(original_image, r, config=f"--psm 7 -c tessedit_char_whitelist={whitelist}")
+    return fallback
+
 def get_moves_left(original_image):
-    moves = get_label(original_image, "MovesLeft")
-    if not any(ch.isdigit() for ch in moves):
-        moves = get_label(original_image, "MovesLeft", config="--psm 7 -c tessedit_char_whitelist=0123456789:")
+    r = get_screen().get_position("MovesLeft")
+    if r is None:
+        log.warning(f"Position 'MovesLeft' not found for resolution '{get_screen().resolution}' (loaded={get_screen().loaded})")
+        return ""
+    moves = _ocr_pill_digits(original_image, r, allow_colon=True)
     if ":" in moves:
         _, seconds = process_time(moves)
         seconds = int(seconds)
         if seconds == 0:
             moves = "0"
-        if seconds <= 3:
+        elif seconds <= 3:
             moves = "1"
         elif seconds <= 10:
             moves = "3"
-        elif seconds > 10:
-            moves = str(seconds)
         else:
-            moves = "0"
+            moves = str(seconds)
+    else:
+        moves = re.sub(r'\D', '', moves)
     return moves
 
 def get_current_score(original_image):
-    return get_label(original_image, "Score")
+    r = get_screen().get_position("Score")
+    if r is None:
+        log.warning(f"Position 'Score' not found for resolution '{get_screen().resolution}' (loaded={get_screen().loaded})")
+        return ""
+    score = _ocr_pill_digits(original_image, r, allow_colon=False)
+    return re.sub(r'\D', '', score)
 
 def get_label(original_image, label, config=""):
     r = get_screen().get_position(label)

@@ -179,42 +179,44 @@ def update_current_stage(current_stage):
     return
 
 def update_preferences(current_score=0, moves_left=5, escalation_stage_number=None):
-    preferences = {
-        "INTEGER STAGE_MOVES_REMAINING": moves_left,
-    }
-    if current_score:
-        preferences[ "INTEGER STAGE_CURRENT_SCORE"] = current_score
-    if escalation_stage_number:
-        preferences["INTEGER ESCALATION_LEVEL"] = escalation_stage_number
+    preferences = {}
+    moves_left_str = re.sub(r'\D', '', str(moves_left)) if moves_left is not None else ""
+    if moves_left_str and int(moves_left_str) > 0:
+        preferences["INTEGER STAGE_MOVES_REMAINING"] = moves_left_str
 
-    # Read existing lines from the file
+    if current_score is not None and str(current_score) != "":
+        score_str = re.sub(r'\D', '', str(current_score))
+        if score_str:
+            preferences["INTEGER STAGE_CURRENT_SCORE"] = score_str
+
+    if escalation_stage_number:
+        esc_str = re.sub(r'\D', '', str(escalation_stage_number))
+        if esc_str and int(esc_str) > 0:
+            preferences["INTEGER ESCALATION_LEVEL"] = esc_str
+
+    if not preferences:
+        return
+
     lines = custom_utils.read_text_lines(PREFERENCES_PATH)
 
-    # Flag to check if any lines were updated
-    lines_updated = False
-
-    # Iterate over each preference to update or append
     for key, value in preferences.items():
+        new_line = f"{key} {value}\n"
         found = False
-        for i, line in enumerate(lines):
+        new_lines = []
+        for line in lines:
             if line.startswith(f"{key} "):
-                # Replace the line with updated value
-                lines[i] = f"{key} {value}\n"
-                lines_updated = True
-                found = True
-                break
-        
+                if not found:
+                    new_lines.append(new_line)
+                    found = True
+                # Drop any duplicate entries for the same key.
+            else:
+                new_lines.append(line)
         if not found:
-            # If the preference line was not found, append it
-            lines.append(f"{key} {value}\n")
-            lines_updated = True
+            if new_lines and not new_lines[-1].endswith("\n"):
+                new_lines[-1] += "\n"
+            new_lines.append(new_line)
+        lines = new_lines
 
-    # If no lines were updated (meaning no lines matched and were updated or appended),
-    # add all preferences at the beginning of the file
-    if not lines_updated:
-        lines = [f"{key} {value}\n" for key, value in preferences.items()] + lines
-
-    # Write the updated lines back to the file
     with open(PREFERENCES_PATH, 'w', encoding="utf-8") as file:
         file.writelines(lines)
 
@@ -287,28 +289,57 @@ def update_gradingModes_file(source, mega_activated, current_board):
     if source == "bot":
         strategy = constants.GRADING_DISRUPTION_BOOSTED_SCORE
     elif custom_utils.is_meowth_stage():
-        if current_board.moves_left.isnumeric() and int(current_board.moves_left) <= 2:
+        moves_left_int = custom_utils.safe_convert_to_int(current_board.moves_left, -1)
+        if 0 <= moves_left_int <= 2:
             strategy = '037MeowthEndGame'
+        elif moves_left_int > 2:
+            strategy = '037MeowthEarlyGame'
+        elif current_run.current_strategy in ('037MeowthEarlyGame', '037MeowthEndGame'):
+            strategy = current_run.current_strategy
         else:
             strategy = '037MeowthEarlyGame'
+        current_run.current_strategy = strategy
+        try:
+            root = current_run.root
+            if root is not None and hasattr(root, "master") and hasattr(root, "strategy_combobox_var"):
+                display_strategy = constants.move_strategy.get(strategy, strategy)
+                root.master.after(0, lambda s=display_strategy: root.strategy_combobox_var.set(s))
+        except Exception:
+            pass
     else:
         strategy = current_run.current_strategy
     if strategy == constants.GRADING_MEGA_PROGRESS and mega_activated == MEGA_ACTIVATED:
         strategy = constants.GRADING_DISRUPTION_BOOSTED_SCORE
-    if custom_utils.use_mega_boosted_score() and mega_activated == MEGA_ACTIVATED:
+    if not custom_utils.is_meowth_stage() and custom_utils.use_mega_boosted_score() and mega_activated == MEGA_ACTIVATED:
         strategy = constants.GRADING_MEGA_BOOSTED_SCORE
 
-    prefix_to_replace = f"STRING CURRENT_MODE"
+    prefix_to_replace = "STRING CURRENT_MODE"
     new_line = f"STRING CURRENT_MODE {strategy}\n"
     has_modifications = False
+    found = False
     lines = custom_utils.read_text_lines(GRADING_MODES_PATH)
+    updated_lines = []
 
-    for i, line in enumerate(lines):
-        if line.startswith(prefix_to_replace):
-            if lines[i] != new_line:
-                lines[i] = new_line
+    for line in lines:
+        if line.startswith(f"{prefix_to_replace} ") or line.rstrip() == prefix_to_replace:
+            if not found:
+                updated_lines.append(new_line)
+                if line != new_line:
+                    has_modifications = True
+                found = True
+            else:
                 has_modifications = True
+        else:
+            updated_lines.append(line)
+
+    if not found:
+        if updated_lines and not updated_lines[-1].endswith("\n"):
+            updated_lines[-1] += "\n"
+        updated_lines.append(new_line)
+        has_modifications = True
+
     if has_modifications:
         with open(GRADING_MODES_PATH, 'w', encoding="utf-8") as file:
-            file.writelines(lines)
+            file.writelines(updated_lines)
+        log.info(f"Updated Shuffle-Move grading mode to: {strategy}")
     return
