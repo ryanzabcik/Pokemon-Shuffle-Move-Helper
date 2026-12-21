@@ -83,7 +83,7 @@ class ExecutionVariable:
         self.survival_mode_current_running_path = None
         self.survival_mode_current_id = datetime.now()
 
-    def clear_stage_variables(self, keep_id=False):
+    def clear_stage_variables(self, keep_id=False, keep_metal=False):
         if self.angry_mode_active:
             log.warning("ANGRY MODE IS BEING DEACTIVATED BY CLEAR_STAGE_VARIABLES")
         if self.last_stage_had_anger:
@@ -111,12 +111,13 @@ class ExecutionVariable:
         self.stage_shuflle_move_id = ""
         self.stage_score = ""
         self.remaining_moves = ""
-        self.pending_move = None
-        self.pre_move_moves_left = None
-        self.pre_move_board = None
-        self.last_written_board = None
-        self.last_scan_moves_left = None
-        self.tapper_used_last_turn = False
+        if not keep_id and not keep_metal:
+            self.pending_move = None
+            self.pre_move_moves_left = None
+            self.pre_move_board = None
+            self.last_written_board = None
+            self.last_scan_moves_left = None
+            self.tapper_used_last_turn = False
         if not keep_id:
             self.id = None
             self.clear_fake_matches()

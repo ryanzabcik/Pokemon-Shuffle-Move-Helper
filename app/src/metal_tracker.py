@@ -227,6 +227,28 @@ def reconcile_metal_board(
     return result
 
 
+def _has_decremented_metal(board: list[str]) -> bool:
+    return any(metal_counter(cell) in (1, 2, 3, 4) for cell in board)
+
+
+def _boards_share_stage(live_board: list[str], scanned_names: list[str]) -> bool:
+    if "Air" in live_board:
+        return True
+    live_species = {
+        strip_barrier_prefix(c)[1]
+        for c in live_board
+        if not is_metal_name(c) and strip_barrier_prefix(c)[1] != "Air"
+    }
+    scan_species = {
+        strip_barrier_prefix(c)[1]
+        for c in scanned_names
+        if not is_metal_name(c) and strip_barrier_prefix(c)[1] != "Air"
+    }
+    overlap = len(live_species & scan_species)
+    needed = min(2, len(live_species), len(scan_species))
+    return overlap >= needed if needed > 0 else True
+
+
 def resolve_expected_board(
     scanned_names: list[str],
     moves_left_int: int,
@@ -239,6 +261,13 @@ def resolve_expected_board(
     apply_move_fn: Callable[[str], Optional[list[str]]],
 ) -> tuple[Optional[list[str]], bool]:
     """Advance Shuffle-Move on confirmed moves and return (expected_board, clear_pending)."""
+    if (
+        last_scan_moves_left is not None
+        and moves_left_int >= 0
+        and moves_left_int > last_scan_moves_left
+    ):
+        return None, True
+
     if pending_move:
         moved = did_move_execute(
             pre_move_moves_left,
@@ -282,6 +311,13 @@ def resolve_expected_board(
         return live_board, True
 
     if last_written_board is None:
+        live_board = get_board_fn()
+        if (
+            live_board is not None
+            and _has_decremented_metal(live_board)
+            and _boards_share_stage(live_board, scanned_names)
+        ):
+            return live_board, False
         return None, False
 
     live_board = get_board_fn()
@@ -296,5 +332,11 @@ def resolve_expected_board(
         if not boards_differ(live_board, last_written_board):
             return decrement_metal_board(live_board, last_scan_moves_left - moves_left_int), False
         return live_board, False
+
+    if last_scan_moves_left is None or moves_left_int < 0:
+        if not boards_differ(live_board, last_written_board) and did_move_execute(
+            None, None, last_written_board, scanned_names
+        ):
+            return decrement_metal_board(live_board, 1), False
 
     return live_board, False

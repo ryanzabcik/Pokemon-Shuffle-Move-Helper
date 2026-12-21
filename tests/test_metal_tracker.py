@@ -269,7 +269,10 @@ class TestMetalTracker(unittest.TestCase):
         self.assertEqual(exp2[30], "Metal_2")
 
     def test_resolve_fresh_stage_returns_none(self):
-        exp, clear = metal_tracker.resolve_expected_board(
+        # Case 1: Live board has only undecremented Metal (5)
+        fresh_live = make_board("Espurr")
+        fresh_live[10] = "Metal"
+        exp1, clear1 = metal_tracker.resolve_expected_board(
             scanned_names=make_board("Metal"),
             moves_left_int=15,
             pending_move=None,
@@ -277,11 +280,93 @@ class TestMetalTracker(unittest.TestCase):
             pre_move_board=None,
             last_written_board=None,
             last_scan_moves_left=None,
+            get_board_fn=lambda: list(fresh_live),
+            apply_move_fn=lambda _: (_ for _ in ()).throw(AssertionError("Should not call apply_move")),
+        )
+        self.assertFalse(clear1)
+        self.assertIsNone(exp1)
+
+        # Case 2: Live board has decremented Metal_3 but belongs to an unrelated stage
+        other_stage = make_board("Pikachu")
+        other_stage[10] = "Metal_3"
+        scan_stage = make_board("Onix")
+        scan_stage[10] = "Metal"
+        exp2, clear2 = metal_tracker.resolve_expected_board(
+            scanned_names=scan_stage,
+            moves_left_int=15,
+            pending_move=None,
+            pre_move_moves_left=None,
+            pre_move_board=None,
+            last_written_board=None,
+            last_scan_moves_left=None,
+            get_board_fn=lambda: list(other_stage),
+            apply_move_fn=lambda _: (_ for _ in ()).throw(AssertionError("Should not call apply_move")),
+        )
+        self.assertFalse(clear2)
+        self.assertIsNone(exp2)
+
+    def test_resolve_cold_start_adopts_live_decremented_board(self):
+        live = make_board("Espurr")
+        live[0] = "Audino"
+        live[30] = "Metal_3"
+        scanned = make_board("Espurr")
+        scanned[0] = "Audino"
+        scanned[30] = "Metal"
+
+        exp, clear = metal_tracker.resolve_expected_board(
+            scanned_names=scanned,
+            moves_left_int=12,
+            pending_move=None,
+            pre_move_moves_left=None,
+            pre_move_board=None,
+            last_written_board=None,
+            last_scan_moves_left=None,
+            get_board_fn=lambda: list(live),
+            apply_move_fn=lambda _: None,
+        )
+        self.assertFalse(clear)
+        self.assertEqual(exp[30], "Metal_3")
+
+    def test_resolve_new_stage_moves_increased_resets(self):
+        prev_board = make_board("Espurr")
+        prev_board[30] = "Metal_2"
+
+        exp, clear = metal_tracker.resolve_expected_board(
+            scanned_names=make_board("Espurr"),
+            moves_left_int=20,
+            pending_move="1,1 -> 2,1",
+            pre_move_moves_left=3,
+            pre_move_board=prev_board,
+            last_written_board=prev_board,
+            last_scan_moves_left=3,
             get_board_fn=lambda: (_ for _ in ()).throw(AssertionError("Should not call get_board")),
             apply_move_fn=lambda _: (_ for _ in ()).throw(AssertionError("Should not call apply_move")),
         )
-        self.assertFalse(clear)
+        self.assertTrue(clear)
         self.assertIsNone(exp)
+
+    def test_resolve_manual_play_unreadable_moves_decrements_on_board_change(self):
+        last_written = make_board("Espurr")
+        last_written[30] = "Metal_4"
+        scanned = make_board("Espurr")
+        scanned[30] = "Metal"
+        scanned[0] = "Audino"
+        scanned[1] = "Audino"
+        scanned[2] = "Audino"
+
+        exp, clear = metal_tracker.resolve_expected_board(
+            scanned_names=scanned,
+            moves_left_int=-1,
+            pending_move=None,
+            pre_move_moves_left=None,
+            pre_move_board=None,
+            last_written_board=last_written,
+            last_scan_moves_left=None,
+            get_board_fn=lambda: list(last_written),
+            apply_move_fn=lambda _: None,
+        )
+        self.assertFalse(clear)
+        self.assertEqual(exp[30], "Metal_3")
 
 
 if __name__ == "__main__":

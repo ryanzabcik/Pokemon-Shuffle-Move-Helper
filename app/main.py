@@ -891,7 +891,7 @@ class ImageSelectorApp():
                 current_run.thread_sleep_timer = 0
             log.info("Loop Mode Off")
             current_run.is_loop_active = False
-            current_run.clear_stage_variables()
+            current_run.clear_stage_variables(keep_metal=True)
             current_run.clear_survival_variables()
             return
         else:
