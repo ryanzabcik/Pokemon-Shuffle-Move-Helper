@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from src import constants, file_utils
 from src.embed import loaded_embedder
 import numpy as np
@@ -134,6 +134,7 @@ class Board():
     moves_left: str = "5"
     current_score: int = 0
     stage_name: str = ""
+    board_metal_names: Optional[list[str]] = None
     
     def __init__(self, match_sequence: List[Match], pokemon_list: List[Pokemon], icons_list: List[Icon], fake_matches: List[Match], moves_left, current_score, current_stage_name):
         self.match_sequence = match_sequence
@@ -146,6 +147,7 @@ class Board():
         self.moves_left = moves_left
         self.current_score = current_score
         self.stage_name = current_stage_name
+        self.board_metal_names = None
 
 class Screen():
     

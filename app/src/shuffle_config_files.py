@@ -79,7 +79,8 @@ def get_team_from_config_file_line(line, expand_megas) -> list[Pokemon]:
 def update_shuffle_move_files(current_board: Board, source=None, stage=None):
     mega_activated = MEGA_NOT_ACTIVATED
 
-    names_list, barrier_list, mega_name = process_pokemon_names_list(current_board.sequence_names_list)
+    board_names_source = current_board.board_metal_names or current_board.sequence_names_list
+    names_list, barrier_list, mega_name = process_pokemon_names_list(board_names_source)
     complete_names_list, _, forced_mega_name = process_pokemon_names_list(current_board.original_complete_names_list)
     mega_candidates = {
         name.split(constants.MEGA_PREFIX, 1)[1]
@@ -101,6 +102,7 @@ def update_shuffle_move_files(current_board: Board, source=None, stage=None):
         update_teams_file(complete_names_list, mega_name, current_board.extra_supports_list, current_run.current_stage)
         update_teams_file(complete_names_list, mega_name, current_board.extra_supports_list, current_run.stage_shuflle_move_id)
     update_board_file(names_list, barrier_list, mega_activated, stage)
+    current_run.last_written_board = list(names_list)
     update_preferences(current_board.current_score, current_board.moves_left, current_run.escalation_stage_number)
     if current_run.has_modifications or source == "bot":
         update_teams_file(complete_names_list, mega_name, current_board.extra_supports_list, stage)

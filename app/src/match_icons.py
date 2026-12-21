@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 from pathlib import Path
 from src.embed import loaded_embedder
-from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils
+from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils, metal_tracker
 from src.execution_variables import current_run
 from src.classes import Icon, Match, Pokemon, MatchResult, Board
 from src.puzzle_solver import move_data
@@ -520,9 +520,36 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
         cell_list = make_cell_list(adb_utils.crop_board(current_screen_image))
         match_list = match_cell_with_icons(icons_list, cell_list, has_barriers, source, current_run.is_combo_active, current_stage_name)
         current_board = Board(match_list, pokemon_list, icons_list, current_run.fake_matches, moves_left, current_score, current_stage_name)
+        moves_left_int = custom_utils.safe_convert_to_int(current_board.moves_left, -1)
+        if not custom_utils.is_timed_stage() and not current_run.is_combo_active:
+            expected_board, clear_pending = metal_tracker.resolve_expected_board(
+                scanned_names=current_board.sequence_names_list,
+                moves_left_int=moves_left_int,
+                pending_move=current_run.pending_move,
+                pre_move_moves_left=current_run.pre_move_moves_left,
+                pre_move_board=current_run.pre_move_board,
+                last_written_board=current_run.last_written_board,
+                last_scan_moves_left=current_run.last_scan_moves_left,
+                get_board_fn=socket_utils.get_board,
+                apply_move_fn=socket_utils.apply_move,
+            )
+            if clear_pending:
+                current_run.pending_move = None
+                current_run.pre_move_moves_left = None
+                current_run.pre_move_board = None
+            reconciled = metal_tracker.reconcile_metal_board(
+                current_board.sequence_names_list,
+                expected_board,
+                tapper_degraded=current_run.tapper_used_last_turn,
+            )
+            current_board.board_metal_names = reconciled
+            current_run.tapper_used_last_turn = False
+            if moves_left_int >= 0:
+                current_run.last_scan_moves_left = moves_left_int
         shuffle_config_files.update_shuffle_move_files(current_board, source)
 
         if verify_and_execute_tapper(source, current_board):
+            current_run.tapper_used_last_turn = True
             return MatchResult()
         
         result = socket_utils.loadNewBoard()
@@ -535,11 +562,16 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
             if restart_loop:
                 return MatchResult()
 
-        moves_left_int = custom_utils.safe_convert_to_int(current_board.moves_left, -1)
         if moves_left_int == -1:
             log.warning(f"Could not parse moves_left '{current_board.moves_left}', assuming moves remain")
         if can_swipe and (moves_left_int > 0 or moves_left_int == -1):
             swiped = adb_utils.execute_play(result, current_board, source)
+            if swiped:
+                r1, c1, r2, c2 = custom_utils.extract_result_position(result)
+                if r1 is not None:
+                    current_run.pending_move = f"{r1},{c1} -> {r2},{c2}"
+                    current_run.pre_move_moves_left = moves_left_int if moves_left_int >= 0 else None
+                    current_run.pre_move_board = list(current_board.sequence_names_list)
             if source == "loop" and (custom_utils.is_survival_mode() or custom_utils.is_fast_swipe()) and swiped and not custom_utils.is_tapper_active():
                 time.sleep(2)
             if custom_utils.is_debug_mode_active() and swiped:

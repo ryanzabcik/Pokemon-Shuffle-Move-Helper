@@ -1,6 +1,7 @@
 import socket
 from pathlib import Path
-from src import custom_utils
+from typing import Optional
+from src import custom_utils, metal_tracker
 from src import log_utils
 
 log = log_utils.get_logger()
@@ -23,29 +24,43 @@ def load_socket_port():
     log.error(f"No SOCKET_PORT found in {PREFERENCES_PATH.as_posix()}")
     socket_port = 54321
     return
-    
 
-def loadNewBoard(method="loadNewBoard"):
+
+def send_command(command: str, timeout: int = 50, log_result: bool = True) -> str:
     global socket_port
     try:
         if not socket_port:
             load_socket_port()
-        # log.debug("Making socket call to Shuffle Move")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(50)
+            s.settimeout(timeout)
             s.connect(('localhost', socket_port))  # Use the same port as in the Java application
-            message = f"{method}\n".encode('utf-8')
+            message = f"{command}\n".encode('utf-8')
             s.sendall(message)
             result = s.recv(10000).decode('utf-8')
             if not result:
                 log.error(f"Socket connected on port {socket_port} but without any response.")
             else:
                 result = result.strip()
-                log.info(f"Shuffle Move Result: {result}")
+                if log_result:
+                    log.info(f"Shuffle Move Result: {result}")
             return result
     except:
         log.error(f"Cant connect to the socket on port {socket_port}, check if Shuffle Move is opened or if the port is being used by another program")
         return ""
+
+
+def loadNewBoard(method="loadNewBoard"):
+    return send_command(method, timeout=50, log_result=True)
+
+
+def get_board() -> Optional[list[str]]:
+    resp = send_command("getBoard", timeout=10, log_result=False)
+    return metal_tracker.parse_board_response(resp)
+
+
+def apply_move(move_coords: str) -> Optional[list[str]]:
+    resp = send_command(f"applyMove {move_coords}", timeout=10, log_result=False)
+    return metal_tracker.parse_board_response(resp)
 
 def ping_shuffle_move():
     # Connect to the Java application

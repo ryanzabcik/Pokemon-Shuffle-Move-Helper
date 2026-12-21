@@ -64,6 +64,12 @@ class ExecutionVariable:
         self.stage_shuflle_move_id = ""
         self.stage_score = ""
         self.remaining_moves = ""
+        self.pending_move: Optional[str] = None
+        self.pre_move_moves_left: Optional[int] = None
+        self.pre_move_board: Optional[list[str]] = None
+        self.last_written_board: Optional[list[str]] = None
+        self.last_scan_moves_left: Optional[int] = None
+        self.tapper_used_last_turn: bool = False
 
     def clear_survival_variables(self):
         self.survival_mode_current_stage_loop_count = 0
@@ -105,6 +111,12 @@ class ExecutionVariable:
         self.stage_shuflle_move_id = ""
         self.stage_score = ""
         self.remaining_moves = ""
+        self.pending_move = None
+        self.pre_move_moves_left = None
+        self.pre_move_board = None
+        self.last_written_board = None
+        self.last_scan_moves_left = None
+        self.tapper_used_last_turn = False
         if not keep_id:
             self.id = None
             self.clear_fake_matches()

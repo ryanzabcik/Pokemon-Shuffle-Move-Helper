@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from src.classes import Match, Board
 from typing import Any, List
-from src import adb_utils, constants, custom_utils, config_utils, file_utils
+from src import adb_utils, constants, custom_utils, config_utils, file_utils, metal_tracker
 from PIL import Image
 import pyautogui
 import src.screen_utils
@@ -509,7 +509,7 @@ def replace_all_3_matches_indices_and_air(mylist: List[Match], replace_match, cu
                 continue
             if ignore_mega and value.name.startswith(constants.MEGA_PREFIX):
                 continue
-            if value == "Wood" or value == "Metal":
+            if value == "Wood" or metal_tracker.is_metal_name(value.name):
                 continue
             elif value == "Air" or value == "Fog":
                 matrix_air_index_list.extend([(i, j)])
