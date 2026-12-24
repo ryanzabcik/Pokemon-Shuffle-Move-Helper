@@ -98,6 +98,26 @@ class TestBoardSettleHelpers(unittest.TestCase):
         self.assertFalse(board_settle.is_board_stable(diffs))
         self.assertEqual(board_settle.count_moving_cells(diffs), 1)
 
+    def test_mild_three_cell_pulse_stable_but_disruption_detected(self):
+        img_a = make_board_img(80, size=192)
+        # Simulate mild 3-cell idle pulse (~18 diff < 22.0 threshold)
+        pulse = paint_cell(paint_cell(paint_cell(img_a, 0, 1, 98), 1, 2, 98), 2, 3, 98)
+        diffs_pulse = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(pulse),
+        )
+        self.assertTrue(board_settle.is_board_stable(diffs_pulse))
+        self.assertEqual(board_settle.count_moving_cells(diffs_pulse), 0)
+
+        # Simulate real 1-cell coin disruption (~40 diff > 22.0 threshold)
+        disruption = paint_cell(img_a, 3, 4, 125)
+        diffs_disrupt = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(disruption),
+        )
+        self.assertFalse(board_settle.is_board_stable(diffs_disrupt))
+        self.assertEqual(board_settle.count_moving_cells(diffs_disrupt), 1)
+
     def test_crops_are_identical(self):
         crop_a = np.full((30, 80, 3), 120, dtype=np.uint8)
         crop_b = np.full((30, 80, 3), 121, dtype=np.uint8)
@@ -176,6 +196,43 @@ class TestBoardSettleTracker(unittest.TestCase):
         self.assertEqual(tracker.update(landed, True, now=0.7), SettleDecision.WAIT)
         # At 0.9, quiet elapsed = 0.4s >= 0.35s -> READY even with combo badge True
         self.assertEqual(tracker.update(landed, True, now=0.9), SettleDecision.READY)
+
+    def test_fast_exit_on_first_quiet(self):
+        pre = make_board_img(40)
+        changed = paint_cell(pre, 0, 0, 180)
+        settled = paint_cell(changed, 2, 2, 200)
+
+        # Case 1: Board changed and no active combo -> READY immediately on Poll #1
+        t_quick = BoardSettleTracker(
+            pre_swipe_board=pre,
+            fast_exit_on_first_quiet=True,
+            min_quiet_seconds=board_settle.FAST_SWIPE_MIN_QUIET_SECONDS,
+            now=0.0,
+        )
+        self.assertEqual(t_quick.update(changed, False, now=2.0), SettleDecision.READY)
+        self.assertEqual(t_quick.polls, 1)
+
+        # Case 2: Combo still active on Poll #1 -> WAIT until combo clears & board settles
+        t_combo = BoardSettleTracker(
+            pre_swipe_board=pre,
+            fast_exit_on_first_quiet=True,
+            min_quiet_seconds=board_settle.FAST_SWIPE_MIN_QUIET_SECONDS,
+            now=0.0,
+        )
+        self.assertEqual(t_combo.update(changed, True, now=2.0), SettleDecision.WAIT)
+        self.assertEqual(t_combo.update(settled, False, now=2.5), SettleDecision.WAIT)
+        self.assertEqual(t_combo.update(settled, False, now=3.0), SettleDecision.READY)
+
+        # Case 3: Board unchanged from pre-swipe on Poll #1 -> WAIT
+        t_same = BoardSettleTracker(
+            pre_swipe_board=pre,
+            fast_exit_on_first_quiet=True,
+            min_quiet_seconds=board_settle.FAST_SWIPE_MIN_QUIET_SECONDS,
+            no_change_timeout=3.0,
+            now=0.0,
+        )
+        self.assertEqual(t_same.update(pre, False, now=2.0), SettleDecision.WAIT)
+        self.assertFalse(t_same.board_changed_since_swipe)
 
     def test_rejected_swipe_fast_exit(self):
         pre = make_board_img(75)

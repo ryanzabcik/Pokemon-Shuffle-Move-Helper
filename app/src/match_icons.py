@@ -643,7 +643,7 @@ def try_mid_combo_tapper(current_screen_image, icons_list, pokemon_list: list[Po
 def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
     """Phase 1: lightweight polling gate until combo and disruption animations finish."""
     wait_start = time.monotonic()
-    fast_swipe = custom_utils.is_fast_swipe()
+    fast_swipe = bool(custom_utils.is_fast_swipe())
     if fast_swipe:
         target_initial = board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS
         min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
@@ -663,7 +663,8 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
     tracker = BoardSettleTracker(
         pre_swipe_board=current_run.last_swiped_board_crop,
         tapper_enabled=custom_utils.is_tapper_active(),
-        ignore_combo=fast_swipe,
+        ignore_combo=False,
+        fast_exit_on_first_quiet=fast_swipe,
         min_quiet_seconds=min_quiet,
         now=time.monotonic(),
     )
@@ -688,7 +689,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         if not current_run.has_drops and custom_utils.is_check_drops_enabled():
             verify_drops_logic(img)
 
-        combo_active = False if fast_swipe else verify_active_combo(img, source)
+        combo_active = verify_active_combo(img, source)
         board_crop = adb_utils.crop_board(img)
         decision = tracker.update(board_crop, combo_active, cap_start)
         log.debug(

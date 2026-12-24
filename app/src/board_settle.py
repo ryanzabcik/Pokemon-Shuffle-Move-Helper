@@ -17,12 +17,12 @@ CELL_POOL_SIZE = 7  # Downsample 28x28 cell interior -> 7x7 to ignore glint/wobb
 NUM_ROWS = 6
 NUM_COLS = 6
 
-CELL_MOTION_THRESHOLD = 12.0
-PRE_SWIPE_CHANGE_THRESHOLD = 12.0
+CELL_MOTION_THRESHOLD = 22.0
+PRE_SWIPE_CHANGE_THRESHOLD = 18.0
 
 DEFAULT_INITIAL_DELAY_SECONDS = 1.4
 MEOWTH_INITIAL_DELAY_SECONDS = 1.8
-FAST_SWIPE_INITIAL_DELAY_SECONDS = 0.7
+FAST_SWIPE_INITIAL_DELAY_SECONDS = 2.0
 
 DEFAULT_MIN_QUIET_SECONDS = 0.75
 MEOWTH_MIN_QUIET_SECONDS = 1.2
@@ -131,6 +131,7 @@ class BoardSettleTracker:
         pre_swipe_board: Optional[np.ndarray] = None,
         tapper_enabled: bool = False,
         ignore_combo: bool = False,
+        fast_exit_on_first_quiet: bool = False,
         min_quiet_seconds: float = DEFAULT_MIN_QUIET_SECONDS,
         min_stable_frames: int = DEFAULT_MIN_STABLE_FRAMES,
         no_change_timeout: float = DEFAULT_NO_CHANGE_TIMEOUT,
@@ -141,6 +142,7 @@ class BoardSettleTracker:
     ):
         self.tapper_enabled = tapper_enabled
         self.ignore_combo = ignore_combo
+        self.fast_exit_on_first_quiet = fast_exit_on_first_quiet
         self.min_quiet_seconds = min_quiet_seconds
         self.min_stable_frames = min_stable_frames
         self.no_change_timeout = no_change_timeout
@@ -199,6 +201,12 @@ class BoardSettleTracker:
         if self.prev_small is None:
             self.prev_small = curr_small
             self.prev_time = current_time
+            if (
+                self.fast_exit_on_first_quiet
+                and not effective_combo
+                and self.board_changed_since_swipe
+            ):
+                return SettleDecision.READY
             if (current_time - self.started_at) >= self.max_wait_seconds:
                 return SettleDecision.READY
             return SettleDecision.WAIT
