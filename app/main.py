@@ -46,6 +46,10 @@ class ImageSelectorApp():
     # @trace_and_save
     def __init__(self, master: customtkinter.CTk):
         self.analysis_lock = threading.Lock()
+        self._loop_stop_event = threading.Event()
+        self._loop_generation = 0
+        self._loop_thread = None
+        self._loop_state_lock = threading.Lock()
         self.widget_dict = {} #type: ignore
         self.adb_utils = adb_utils
         self.master: customtkinter.CTk = master
@@ -847,18 +851,130 @@ class ImageSelectorApp():
                 widget_list.append(image_widgets)
         return widget_list
 
+    def _get_loop_inputs(self):
+        result = {}
+        done = threading.Event()
+
+        def _read_ui():
+            try:
+                result["pokemons"] = self.extract_pokemon_list()
+                result["has_barriers"] = self.frame3_1_top_1_2_var_control_barrier.get()
+            except Exception as ex:
+                log.debug(f"Failed to read loop inputs from UI thread: {ex}")
+            finally:
+                done.set()
+
+        try:
+            self.master.after(0, _read_ui)
+            done.wait(timeout=2.0)
+        except Exception:
+            return None, False
+        if "pokemons" not in result:
+            return None, False
+        return result["pokemons"], result["has_barriers"]
+
+    def _schedule_disable_loop(self):
+        try:
+            self.master.after(0, self.disable_loop)
+        except Exception:
+            pass
+
+    def _execution_loop_worker(self, generation: int, stop_event: threading.Event):
+        log.info(f"Execution loop worker started (gen={generation})")
+        while not stop_event.is_set() and generation == self._loop_generation:
+            if current_run.disable_loop:
+                log.info("Forcing Disable Loop with Sleep Function")
+                current_run.disable_loop = False
+                self._schedule_disable_loop()
+                break
+
+            if current_run.thread_sleep_timer:
+                sleep_s = current_run.thread_sleep_timer
+                current_run.thread_sleep_timer = 0
+                log.debug(f"Thread is locked for {sleep_s} seconds, waiting to return the loop.")
+                if stop_event.wait(sleep_s):
+                    break
+                continue
+
+            settled_img = None
+            on_stage = None
+            wait_s = 0.0
+            wait_polls = 0
+            match_result = MatchResult()
+
+            with self.analysis_lock:
+                if stop_event.is_set() or generation != self._loop_generation:
+                    break
+                pokemons_list, has_barriers = self._get_loop_inputs()
+                if pokemons_list is None:
+                    stop_event.wait(0.2)
+                    continue
+
+                needs_settle = (
+                    not custom_utils.is_timed_stage()
+                    and not custom_utils.is_fast_swipe()
+                    and (current_run.last_swipe_timer is not None or current_run.is_combo_active)
+                )
+                if needs_settle:
+                    icons_list = match_icons.load_icon_classes(pokemons_list, has_barriers)
+                    settled_img, on_stage, wait_s, wait_polls = match_icons.wait_for_board_ready(
+                        stop_event,
+                        pokemons_list,
+                        icons_list,
+                        has_barriers,
+                        source="loop",
+                    )
+                    if stop_event.is_set() or generation != self._loop_generation:
+                        break
+
+                starting_time = time.time()
+                match_result = match_icons.start_from_helper(
+                    pokemons_list,
+                    has_barriers,
+                    root=self,
+                    source="loop",
+                    pre_captured_screen=settled_img,
+                    pre_checked_on_stage=on_stage,
+                    wait_time=wait_s,
+                    wait_polls=wait_polls,
+                )
+                log.debug(f"Loop iteration finished in {(time.time() - starting_time):.2f}s (wait={wait_s:.2f}s)")
+
+            if stop_event.is_set() or generation != self._loop_generation:
+                break
+
+            if current_run.disable_loop:
+                log.info("Forcing Disable Loop with Sleep Function")
+                current_run.disable_loop = False
+                self._schedule_disable_loop()
+                break
+
+            if config_utils.config_values.get("timed_stage"):
+                delay = 0.05
+            elif on_stage is False or (not match_result and current_run.id is None):
+                delay = 0.25
+            elif custom_utils.is_fast_swipe() and current_run.last_execution_swiped:
+                delay = 0.5
+            elif current_run.last_execution_swiped and bool(match_result):
+                delay = 0.0
+            else:
+                delay = 0.3
+
+            if delay > 0.0 and stop_event.wait(delay):
+                break
+
+        log.info(f"Execution loop worker exited (gen={generation})")
+
     def execute_board_analysis(self, source=None, create_image=False, skip_shuffle_move=False, forced_board_image=None, forced_swipe_skip=False) -> MatchResult:
-        current_lock = self.analysis_lock
         if source == "manual":
             pokemons_list = self.extract_pokemon_list()
-
-            match_result = match_icons.start_from_helper(pokemons_list, self.frame3_1_top_1_2_var_control_barrier.get(), root=self, source=source, create_image=create_image, skip_shuffle_move=skip_shuffle_move, forced_board_image=forced_board_image, forced_swipe_skip=forced_swipe_skip)
+            match_icons.start_from_helper(pokemons_list, self.frame3_1_top_1_2_var_control_barrier.get(), root=self, source=source, create_image=create_image, skip_shuffle_move=skip_shuffle_move, forced_board_image=forced_board_image, forced_swipe_skip=forced_swipe_skip)
             return MatchResult()
 
         if current_run.disable_loop:
             log.info("Forcing Disable Loop with Sleep Function")
             current_run.disable_loop = False
-            self.disable_loop()
+            self._schedule_disable_loop()
 
         if self.analysis_lock.locked():
             log.debug("Already running.")
@@ -869,38 +985,35 @@ class ImageSelectorApp():
             starting_time = time.time()
             match_result = match_icons.start_from_helper(pokemons_list, self.frame3_1_top_1_2_var_control_barrier.get(), root=self, source=source, create_image=create_image, skip_shuffle_move=skip_shuffle_move, forced_board_image=forced_board_image, forced_swipe_skip=forced_swipe_skip)
             log.info(f"Match Function took {(time.time() - starting_time):.2f} seconds to run")
-        if current_lock != self.analysis_lock:
-            return match_result #Avoid problem with older timed threads keeping a parallel loop.
-        if config_utils.config_values.get("timed_stage"):
-            log.debug("Timed, starting fast next play")
-            self.master.after(50, self.control_loop_function)
-        else:
-            if current_run.is_combo_active or custom_utils.is_tapper_active() or not match_result:
-                self.master.after(100, self.control_loop_function)
-            else:
-                self.master.after(2000, self.control_loop_function)
         return match_result
 
     def execute_board_analysis_threaded(self, source=None, create_image=False, skip_shuffle_move=False, forced_board_image=None):
         threading.Thread(target=self.execute_board_analysis, args=(source, create_image, skip_shuffle_move, forced_board_image), daemon=True).start()
 
     def control_loop_function(self):
-        if not self.frame3_1_top_1_1_var_control_loop.get():
-            if self.analysis_lock.locked():
-                self.analysis_lock = threading.Lock()
+        with self._loop_state_lock:
+            if not self.frame3_1_top_1_1_var_control_loop.get():
+                self._loop_generation += 1
+                self._loop_stop_event.set()
                 current_run.thread_sleep_timer = 0
-            log.info("Loop Mode Off")
-            current_run.is_loop_active = False
-            current_run.clear_stage_variables(keep_metal=True)
-            current_run.clear_survival_variables()
-            return
-        else:
-            current_run.is_loop_active = True
-            self.execute_board_analysis_threaded(source="loop")
-            if current_run.thread_sleep_timer:
-                log.debug(f"Thread is locked for {current_run.thread_sleep_timer} seconds, waiting to return the loop.")
-                self.master.after(current_run.thread_sleep_timer * 1000, self.control_loop_function)                
+                log.info("Loop Mode Off")
+                current_run.is_loop_active = False
+                current_run.clear_stage_variables(keep_metal=True)
+                current_run.clear_survival_variables()
                 return
+
+            self._loop_generation += 1
+            self._loop_stop_event.set()
+            stop_event = threading.Event()
+            self._loop_stop_event = stop_event
+            generation = self._loop_generation
+            current_run.is_loop_active = True
+            self._loop_thread = threading.Thread(
+                target=self._execution_loop_worker,
+                args=(generation, stop_event),
+                daemon=True,
+            )
+            self._loop_thread.start()
 
     def extract_pokemon_list(self, can_expand_megas=True) -> list[Pokemon]:
         selected_widgets = self.get_selected_images_widgets_list()

@@ -1,0 +1,236 @@
+"""Board stability and readiness state machine for Shuffle-Move-Helper.
+
+Uses only the Python standard library, OpenCV, and NumPy so it can be imported
+and unit-tested without ADB, MediaPipe, or Tkinter.
+"""
+
+from enum import Enum
+import time
+from typing import Optional
+
+import cv2
+import numpy as np
+
+SETTLE_BOARD_SIZE = 192  # 6 x 32px cells
+CELL_BORDER_TRIM = 2  # Trim grid lines -> 28x28 interior per cell
+NUM_ROWS = 6
+NUM_COLS = 6
+
+CELL_MOTION_THRESHOLD = 9.0
+PRE_SWIPE_CHANGE_THRESHOLD = 10.0
+
+DEFAULT_MIN_QUIET_SECONDS = 0.75
+MEOWTH_MIN_QUIET_SECONDS = 1.1
+DEFAULT_MIN_STABLE_FRAMES = 2
+DEFAULT_NO_CHANGE_TIMEOUT = 1.2
+DEFAULT_MAX_WAIT_SECONDS = 15.0
+DEFAULT_MAX_POST_COMBO_WAIT_SECONDS = 6.0
+
+TAPPER_MAX_MOVING_CELLS = 6
+TAPPER_STABLE_FRAMES = 2
+
+
+class SettleDecision(Enum):
+    WAIT = "wait"
+    CHECK_TAPPER = "check_tapper"
+    READY = "ready"
+
+
+def downsample_board_for_diff(board_img: np.ndarray) -> np.ndarray:
+    """Convert a cropped board image to grayscale and resize to SETTLE_BOARD_SIZE."""
+    if board_img.ndim == 3:
+        if board_img.shape[2] == 4:
+            gray = cv2.cvtColor(board_img, cv2.COLOR_BGRA2GRAY)
+        else:
+            gray = cv2.cvtColor(board_img, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = board_img
+    if gray.shape[0] != SETTLE_BOARD_SIZE or gray.shape[1] != SETTLE_BOARD_SIZE:
+        gray = cv2.resize(
+            gray,
+            (SETTLE_BOARD_SIZE, SETTLE_BOARD_SIZE),
+            interpolation=cv2.INTER_AREA,
+        )
+    return gray
+
+
+def compute_board_cell_diffs(
+    prev_small: np.ndarray,
+    curr_small: np.ndarray,
+) -> np.ndarray:
+    """Compute a length-36 float32 array of per-cell mean absolute diffs."""
+    diff = cv2.absdiff(prev_small, curr_small)
+    cell_size = SETTLE_BOARD_SIZE // NUM_ROWS
+    trim = CELL_BORDER_TRIM
+    diffs = np.empty(NUM_ROWS * NUM_COLS, dtype=np.float32)
+    idx = 0
+    for r in range(NUM_ROWS):
+        y0 = r * cell_size + trim
+        y1 = (r + 1) * cell_size - trim
+        for c in range(NUM_COLS):
+            x0 = c * cell_size + trim
+            x1 = (c + 1) * cell_size - trim
+            diffs[idx] = float(np.mean(diff[y0:y1, x0:x1]))
+            idx += 1
+    return diffs
+
+
+def count_moving_cells(
+    cell_diffs: np.ndarray,
+    threshold: float = CELL_MOTION_THRESHOLD,
+) -> int:
+    return int(np.count_nonzero(cell_diffs > threshold))
+
+
+def is_board_stable(
+    cell_diffs: np.ndarray,
+    threshold: float = CELL_MOTION_THRESHOLD,
+) -> bool:
+    return float(np.max(cell_diffs)) <= threshold
+
+
+def is_tapper_pause_candidate(
+    cell_diffs: np.ndarray,
+    threshold: float = CELL_MOTION_THRESHOLD,
+    max_moving_cells: int = TAPPER_MAX_MOVING_CELLS,
+) -> bool:
+    return count_moving_cells(cell_diffs, threshold) <= max_moving_cells
+
+
+def crops_are_identical(
+    crop_a: Optional[np.ndarray],
+    crop_b: Optional[np.ndarray],
+    mean_threshold: float = 1.5,
+) -> bool:
+    """Return True if two HUD crop images exist, match in shape, and barely differ."""
+    if crop_a is None or crop_b is None:
+        return False
+    if crop_a.shape != crop_b.shape or crop_a.size == 0:
+        return False
+    return float(np.mean(cv2.absdiff(crop_a, crop_b))) <= mean_threshold
+
+
+class BoardSettleTracker:
+    """Tracks board motion and combo badge state to decide when to analyze."""
+
+    def __init__(
+        self,
+        pre_swipe_board: Optional[np.ndarray] = None,
+        tapper_enabled: bool = False,
+        min_quiet_seconds: float = DEFAULT_MIN_QUIET_SECONDS,
+        min_stable_frames: int = DEFAULT_MIN_STABLE_FRAMES,
+        no_change_timeout: float = DEFAULT_NO_CHANGE_TIMEOUT,
+        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
+        max_post_combo_wait_seconds: float = DEFAULT_MAX_POST_COMBO_WAIT_SECONDS,
+        motion_threshold: float = CELL_MOTION_THRESHOLD,
+        now: Optional[float] = None,
+    ):
+        self.tapper_enabled = tapper_enabled
+        self.min_quiet_seconds = min_quiet_seconds
+        self.min_stable_frames = min_stable_frames
+        self.no_change_timeout = no_change_timeout
+        self.max_wait_seconds = max_wait_seconds
+        self.max_post_combo_wait_seconds = max_post_combo_wait_seconds
+        self.motion_threshold = motion_threshold
+
+        current_time = time.monotonic() if now is None else now
+        self.pre_swipe_small: Optional[np.ndarray] = (
+            downsample_board_for_diff(pre_swipe_board)
+            if pre_swipe_board is not None
+            else None
+        )
+        self.prev_small: Optional[np.ndarray] = None
+        self.started_at: float = current_time
+        self.last_combo_at: Optional[float] = None
+        self.quiet_since: Optional[float] = None
+        self.quiet_frames: int = 0
+        self.tapper_stable_frames: int = 0
+        self.board_changed_since_swipe: bool = pre_swipe_board is None
+        self.last_max_diff: float = 0.0
+        self.polls: int = 0
+
+    def reset_after_tapper(self, now: Optional[float] = None) -> None:
+        current_time = time.monotonic() if now is None else now
+        self.prev_small = None
+        self.quiet_since = None
+        self.quiet_frames = 0
+        self.tapper_stable_frames = 0
+        self.board_changed_since_swipe = True
+        self.started_at = current_time
+
+    def update(
+        self,
+        board_img: np.ndarray,
+        is_combo_active: bool,
+        now: Optional[float] = None,
+    ) -> SettleDecision:
+        current_time = time.monotonic() if now is None else now
+        self.polls += 1
+        curr_small = downsample_board_for_diff(board_img)
+
+        if self.pre_swipe_small is not None and not self.board_changed_since_swipe:
+            pre_diffs = compute_board_cell_diffs(self.pre_swipe_small, curr_small)
+            if (
+                count_moving_cells(pre_diffs, PRE_SWIPE_CHANGE_THRESHOLD) >= 1
+                or is_combo_active
+            ):
+                self.board_changed_since_swipe = True
+
+        if self.prev_small is None:
+            self.prev_small = curr_small
+            if not is_combo_active and self.board_changed_since_swipe:
+                self.quiet_since = current_time
+            if (current_time - self.started_at) >= self.max_wait_seconds:
+                return SettleDecision.READY
+            return SettleDecision.WAIT
+
+        cell_diffs = compute_board_cell_diffs(self.prev_small, curr_small)
+        self.prev_small = curr_small
+        self.last_max_diff = float(np.max(cell_diffs))
+
+        if (current_time - self.started_at) >= self.max_wait_seconds:
+            return SettleDecision.READY
+
+        if is_combo_active:
+            self.last_combo_at = current_time
+            self.quiet_since = None
+            self.quiet_frames = 0
+            if self.tapper_enabled and is_tapper_pause_candidate(
+                cell_diffs, self.motion_threshold
+            ):
+                self.tapper_stable_frames += 1
+                if self.tapper_stable_frames >= TAPPER_STABLE_FRAMES:
+                    self.tapper_stable_frames = 0
+                    return SettleDecision.CHECK_TAPPER
+            else:
+                self.tapper_stable_frames = 0
+            return SettleDecision.WAIT
+
+        self.tapper_stable_frames = 0
+        ref_time = (
+            self.last_combo_at if self.last_combo_at is not None else self.started_at
+        )
+        if (current_time - ref_time) >= self.max_post_combo_wait_seconds:
+            return SettleDecision.READY
+
+        if (
+            not self.board_changed_since_swipe
+            and is_board_stable(cell_diffs, self.motion_threshold)
+            and (current_time - self.started_at) >= self.no_change_timeout
+        ):
+            return SettleDecision.READY
+
+        if is_board_stable(cell_diffs, self.motion_threshold):
+            if self.quiet_since is None:
+                self.quiet_since = current_time
+            self.quiet_frames += 1
+            if (
+                self.quiet_frames >= self.min_stable_frames
+                and (current_time - self.quiet_since) >= self.min_quiet_seconds
+            ):
+                return SettleDecision.READY
+        else:
+            self.quiet_since = None
+            self.quiet_frames = 0
+
+        return SettleDecision.WAIT

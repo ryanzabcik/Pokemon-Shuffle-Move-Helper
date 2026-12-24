@@ -1,9 +1,11 @@
-from typing import List
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Optional
 import cv2
 import numpy as np
 from pathlib import Path
 from src.embed import loaded_embedder
-from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils, metal_tracker
+from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils, metal_tracker, board_settle
+from src.board_settle import BoardSettleTracker, SettleDecision
 from src.execution_variables import current_run
 from src.classes import Icon, Match, Pokemon, MatchResult, Board
 from src.puzzle_solver import move_data
@@ -23,11 +25,14 @@ if TYPE_CHECKING:
 log = log_utils.get_logger()
 
 loaded_icons_cache: dict[str, Icon] = {}
+_icon_matrix_cache: dict = {}
+_worker_pool = ThreadPoolExecutor(max_workers=3)
 fixed_tuple_positions = [("None", 7), ("None", 10)]
 
 def load_icon_classes(values_to_execute: list[Pokemon], has_barriers):
     icons_list = []
     if not loaded_icons_cache:
+        _icon_matrix_cache.clear()
         log.debug("Icons Cache is Empty, starting a new one")
     for pokemon in values_to_execute:
         if pokemon.disabled:
@@ -90,21 +95,96 @@ def cut_borders(image, border_size=5):
     return cropped_image
 
 
-def compare_with_list(original_image, icons_list: List[Icon], has_barriers):
-    embed = loaded_embedder.create_embed_from_np(original_image)
-    best_match = None
-    full_match_list_tmp = []
+def _get_icon_matrix(icons_list: List[Icon]):
+    cache_key = tuple((id(icon), len(icon.images_list)) for icon in icons_list)
+    cached = _icon_matrix_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    vecs = []
+    meta = []
     for icon in icons_list:
-        match = Match(original_image, embed, icon)
-        full_match_list_tmp.append(match)
-        if not best_match or best_match.cosine_similarity < match.cosine_similarity:
-            best_match = match
+        for icon_image in icon.images_list:
+            vec = getattr(icon_image, "embed_vec", None)
+            if vec is None:
+                raw_vec = np.asarray(icon_image.embed.embedding, dtype=np.float32)
+                norm = float(np.linalg.norm(raw_vec))
+                vec = (raw_vec / norm) if norm > 0.0 else raw_vec
+            vecs.append(vec)
+            meta.append((icon.name, icon_image.image))
+    if not vecs:
+        result = (None, [])
+    else:
+        icon_mat = np.stack(vecs, axis=0).astype(np.float32, copy=False)
+        result = (icon_mat, meta)
+    # Keep cache small when teams change frequently
+    if len(_icon_matrix_cache) > 8:
+        _icon_matrix_cache.clear()
+    _icon_matrix_cache[cache_key] = result
+    return result
+
+
+def _apply_fake_barrier_if_needed(best_match: Match, original_image, has_barriers):
     if has_barriers and custom_utils.is_fake_barrier_active():
         fake_barrier_img = custom_utils.resize_cv2_image(cut_borders(original_image), constants.downscale_res)
-        is_barrier = has_white_border(fake_barrier_img)
-        if is_barrier:
+        if fake_barrier_img is not None and has_white_border(fake_barrier_img):
             best_match.name = f"{constants.BARRIER_PREFIX}{best_match.name}" #type: ignore
             best_match.match_icon = custom_utils.add_transparent_image(best_match.match_icon) #type: ignore
+    return best_match
+
+
+def _normalize_embedding_matrix(embeddings) -> np.ndarray:
+    mat = np.stack([np.asarray(e.embedding, dtype=np.float32) for e in embeddings], axis=0)
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    norms = np.where(norms > 0.0, norms, 1.0)
+    return mat / norms
+
+
+def match_cells_vectorized(cell_list, icons_list: List[Icon], has_barriers) -> List[Match]:
+    target_h, target_w = constants.downscale_res[1], constants.downscale_res[0]
+    resized_cells = [
+        cell if (cell.shape[0] == target_h and cell.shape[1] == target_w)
+        else cv2.resize(cell, constants.downscale_res)
+        for cell in cell_list
+    ]
+    icon_mat, meta = _get_icon_matrix(icons_list)
+    if icon_mat is None or not resized_cells:
+        return [compare_with_list(cell, icons_list, has_barriers) for cell in resized_cells]
+
+    cell_embeds = [loaded_embedder.create_embed_from_np(cell) for cell in resized_cells]
+    cell_mat = _normalize_embedding_matrix(cell_embeds)
+    sims = cell_mat @ icon_mat.T
+    best_indices = np.argmax(sims, axis=1)
+
+    matches: List[Match] = []
+    for i, cell in enumerate(resized_cells):
+        best_idx = int(best_indices[i])
+        name, match_img = meta[best_idx]
+        match = Match.from_precomputed(cell, name, float(sims[i, best_idx]), match_img)
+        _apply_fake_barrier_if_needed(match, cell, has_barriers)
+        matches.append(match)
+    return matches
+
+
+def compare_with_list(original_image, icons_list: List[Icon], has_barriers):
+    embed = loaded_embedder.create_embed_from_np(original_image)
+    icon_mat, meta = _get_icon_matrix(icons_list)
+    if icon_mat is not None:
+        raw_vec = np.asarray(embed.embedding, dtype=np.float32)
+        norm = float(np.linalg.norm(raw_vec))
+        vec = (raw_vec / norm) if norm > 0.0 else raw_vec
+        sims = icon_mat @ vec
+        best_idx = int(np.argmax(sims))
+        name, match_img = meta[best_idx]
+        best_match = Match.from_precomputed(original_image, name, float(sims[best_idx]), match_img)
+        return _apply_fake_barrier_if_needed(best_match, original_image, has_barriers)
+
+    best_match = None
+    for icon in icons_list:
+        match = Match(original_image, embed, icon)
+        if not best_match or best_match.cosine_similarity < match.cosine_similarity:
+            best_match = match
+    if best_match is not None:
+        _apply_fake_barrier_if_needed(best_match, original_image, has_barriers)
     return best_match
 
 def has_white_border(image, threshold=170, border_size=10, debug=False):
@@ -144,12 +224,12 @@ def predict(original_image, icons_list, has_barriers) -> Match:
     resized = cv2.resize(original_image, constants.downscale_res)
     return compare_with_list(resized, icons_list, has_barriers)
 
-def make_cell_list(forced_board_image=None):
+def make_cell_list(forced_board_image=None, cell_size=None):
     if forced_board_image is None:
         img = custom_utils.capture_board_screensot()
-        return custom_utils.make_cell_list_from_img(img)
+        return custom_utils.make_cell_list_from_img(img, cell_size=cell_size)
     else:
-        return custom_utils.make_cell_list_from_img(forced_board_image)
+        return custom_utils.make_cell_list_from_img(forced_board_image, cell_size=cell_size)
 
 def get_metrics(match_list):
     numbers_list = [match.cosine_similarity for match in match_list]
@@ -163,9 +243,12 @@ def get_metrics(match_list):
 def handle_skip_shuffle_move(icons_list, forced_board_image, has_barriers, source):
     return MatchResult(match_list=match_cell_with_icons(icons_list, make_cell_list(forced_board_image), has_barriers, source, True))
 
-def verify_or_enter_stage(current_screen_image, source):
-    if is_on_stage(current_screen_image, source):
-        current_run.is_combo_active = verify_active_combo(current_screen_image, source)
+def verify_or_enter_stage(current_screen_image, source, pre_checked_on_stage=None):
+    if is_on_stage(current_screen_image, source, pre_checked_on_stage=pre_checked_on_stage):
+        if pre_checked_on_stage is None:
+            current_run.is_combo_active = verify_active_combo(current_screen_image, source)
+        else:
+            current_run.is_combo_active = False
         if not current_run.survival_mode_current_running and custom_utils.is_survival_mode():
             current_run.survival_mode_current_running = True
             current_run.survival_mode_current_id = datetime.now()
@@ -193,23 +276,49 @@ def verify_and_execute_tapper(source, current_board: Board):
     return False
 
 def get_stage_parameters(current_screen_image):
-    moves_left = adb_utils.get_moves_left(current_screen_image)
-    current_score = ""
-    current_stage_name = ""
-    current_stage_number = ""
-    if not custom_utils.is_timed_stage():
-        if custom_utils.is_meowth_stage():
-            current_score = adb_utils.get_current_score(current_screen_image)
-        if custom_utils.is_survival_mode() or current_run.current_stage == constants.RANDOM:
-            current_stage_name = adb_utils.get_current_stage_name(current_screen_image)
+    is_timed = custom_utils.is_timed_stage()
+    is_meowth = (not is_timed) and custom_utils.is_meowth_stage()
+    need_stage_name = (not is_timed) and (custom_utils.is_survival_mode() or current_run.current_stage == constants.RANDOM)
+    is_esc = (not is_timed) and custom_utils.adb_utils.is_escalation_battle()
+
+    stage_cached = (
+        current_run.id is not None
+        and current_run.cached_stage_name_id == current_run.id
+    )
+    need_stage_name_ocr = (need_stage_name or is_esc) and not (stage_cached and current_run.stage_name)
+    need_esc_num_ocr = is_esc and not (stage_cached and current_run.escalation_stage_number)
+    need_score_ocr = is_meowth or is_esc
+
+    futures = {}
+    futures["moves"] = _worker_pool.submit(adb_utils.get_moves_left, current_screen_image, True)
+    if need_score_ocr:
+        futures["score"] = _worker_pool.submit(adb_utils.get_current_score, current_screen_image, True)
+    if need_stage_name_ocr:
+        futures["stage_name"] = _worker_pool.submit(adb_utils.get_current_stage_name, current_screen_image)
+    if need_esc_num_ocr:
+        futures["esc_num"] = _worker_pool.submit(adb_utils.get_current_stage_number, current_screen_image)
+
+    moves_left = futures["moves"].result()
+    current_score = futures["score"].result() if "score" in futures else ""
+
+    if "stage_name" in futures:
+        current_stage_name = futures["stage_name"].result()
+        current_run.stage_name = current_stage_name
+        if current_stage_name:
             current_run.stage_shuflle_move_id = shuffle_config_files.get_stage_shuffle_move_id(current_stage_name)
-        if custom_utils.adb_utils.is_escalation_battle():
-            current_score = adb_utils.get_current_score(current_screen_image)
-            current_stage_name = adb_utils.get_current_stage_name(current_screen_image)
-            current_run.stage_shuflle_move_id = shuffle_config_files.get_stage_shuffle_move_id(current_stage_name)
-            current_run.escalation_stage_number = adb_utils.get_current_stage_number(current_screen_image)
+    elif (need_stage_name or is_esc) and current_run.stage_name:
+        current_stage_name = current_run.stage_name
+    else:
+        current_stage_name = ""
+
+    if "esc_num" in futures:
+        current_run.escalation_stage_number = futures["esc_num"].result()
+
+    if (need_stage_name_ocr or need_esc_num_ocr) and current_run.id is not None:
+        if current_run.stage_name and (not is_esc or current_run.escalation_stage_number):
+            current_run.cached_stage_name_id = current_run.id
+
     current_run.remaining_moves = moves_left
-    current_run.stage_name = current_stage_name
     current_run.stage_score = current_score
     return moves_left, current_score, current_stage_name
 
@@ -248,7 +357,8 @@ def save_debug_objects(result="", match_list=[], is_manual=False):
         os.makedirs(boards_folder, exist_ok=True)
 
         match_image = custom_utils.make_match_image_comparison(result, match_list)
-        screen_image = custom_utils.add_result_to_screen(result, cv2.imread(constants.LAST_SCREEN_IMAGE_PATH))
+        screen_src = current_run.last_screen_image if current_run.last_screen_image is not None else cv2.imread(constants.LAST_SCREEN_IMAGE_PATH)
+        screen_image = custom_utils.add_result_to_screen(result, screen_src)
 
         custom_utils.compress_image_and_save(match_image, Path(match_folder, f"match_{current_move}.jpeg").as_posix())
         custom_utils.compress_image_and_save(screen_image, Path(session_folder, f"screen_{current_move}.jpeg").as_posix())
@@ -259,30 +369,21 @@ def save_debug_objects(result="", match_list=[], is_manual=False):
         log.error(f"Error on save_debug_objects: {ex}")
         return
 
-def is_swipe_enabled(source):
+def is_swipe_enabled(source, board_settled=False):
     if source == "manual":
         return True
     if custom_utils.is_fast_swipe() or custom_utils.is_timed_stage():
-        # log.debug("Fast Swipe or Timed Stage Enabled")
         return True
-    elif current_run.is_combo_active:
-        # log.debug("Can't Swipe because of active Combo")
+    if current_run.is_combo_active:
         return False
-    elif not current_run.last_swipe_timer:
-        # log.debug("Swipe enabled, last swipe timer don't exists")
+    if board_settled:
+        return True
+    if not current_run.last_swipe_timer:
         return True
     last_swipe_time = custom_utils.time_difference_in_seconds(current_run.last_swipe_timer)
-    if current_run.last_swipe_timer and custom_utils.is_meowth_stage() and last_swipe_time < 8:
-        # log.debug(f"Meowth stage, waiting until last_swipe was 8 seconds")
-        time.sleep(abs(last_swipe_time - 8))
+    if last_swipe_time > 2:
         return True
-    if current_run.last_swipe_timer and last_swipe_time > 2:
-        # log.debug(f"Swipe enabled, last swipe was {last_swipe_time} seconds")
-        return True
-    else:
-        # log.debug(f"Can't Swipe, last swipe was {last_swipe_time} seconds")
-        # log.debug("Can't Swipe, no options selected")
-        return False
+    return False
 
 def verify_active_combo(current_screen_image, source):
     return adb_utils.has_icon_match(current_screen_image, constants.COMBO_IMAGE, source, "Combo", extra_timeout=0, click=False, min_point=30)
@@ -356,21 +457,20 @@ def click_buttons_to_enter_new_stage(current_screen_image, source):
     adb_utils.check_buttons_to_click(current_screen_image, source)
     # log.debug("Finished Click Buttons Check")
 
-def match_cell_with_icons(icons_list, cell_list, has_barriers, source, combo_is_running=False, current_stage_name="") -> List[Match]:
-    match_list: List[Match] = []
+def match_cell_with_icons(icons_list, cell_list, has_barriers, source, combo_is_running=False, current_stage_name="", apply_survival_logic=True) -> List[Match]:
     timed_stage = custom_utils.is_timed_stage()
-    for idx, cell in enumerate(cell_list):
-        result = predict(cell, icons_list, has_barriers)
-        if not timed_stage and not combo_is_running and not current_run.last_execution_swiped and result.name in ["Fog", "_Fog"]:
-            result = update_fog_match(result, icons_list, has_barriers, idx, source)
-        match_list.append(result)
+    match_list: List[Match] = match_cells_vectorized(cell_list, icons_list, has_barriers)
+    if not timed_stage and not combo_is_running and not current_run.last_execution_swiped:
+        for idx, result in enumerate(match_list):
+            if result.name in ["Fog", "_Fog"]:
+                match_list[idx] = update_fog_match(result, icons_list, has_barriers, idx, source)
     if timed_stage:
         mask_already_existant_matches(match_list, icons_list)
     if current_run.bad_board_count > 10:
         mask_already_existant_matches(match_list, icons_list)
     if current_run.survival_mode_current_stage_loop_count > 200:
         mask_already_existant_matches(match_list, icons_list)
-    if source == "loop" and custom_utils.is_survival_mode():
+    if apply_survival_logic and source == "loop" and custom_utils.is_survival_mode():
         survival_mode_custom_logics1(match_list, icons_list, current_stage_name)
     return match_list
 
@@ -387,8 +487,11 @@ def mask_already_existant_matches(match_list: List[Match], icons_list) -> List[M
     match_list = custom_utils.replace_all_3_matches_indices_and_air(match_list, current_run.metal_match, current_run)
     return match_list
 
-def is_on_stage(original_image, source):
-    on_stage = adb_utils.has_icon_match(original_image, constants.ACTIVE_BOARD_IMAGE, source, "StageMenu", extra_timeout=0, click=False, min_point=8)
+def is_on_stage(original_image, source, pre_checked_on_stage=None):
+    if pre_checked_on_stage is not None:
+        on_stage = pre_checked_on_stage
+    else:
+        on_stage = adb_utils.has_icon_match(original_image, constants.ACTIVE_BOARD_IMAGE, source, "StageMenu", extra_timeout=0, click=False, min_point=8)
     if on_stage:
         current_run.non_stage_count = 0
         current_run.first_move = False
@@ -494,34 +597,201 @@ def update_fog_match(result, icons_list, has_barriers, idx, source):
 #         result_image = custom_utils.make_match_image_comparison(result, match_list)
 #     return MatchResult(result=result, match_image=result_image, match_list=match_list)
 
-def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSelectorApp"= None, source=None, create_image=False, skip_shuffle_move=False, forced_board_image=None, forced_swipe_skip=False) -> MatchResult: #type: ignore
+def try_mid_combo_tapper(current_screen_image, icons_list, pokemon_list: list[Pokemon], has_barriers, source) -> bool:
+    """Lightweight tapper-only check during active combo (no OCR, no disk writes, no solver)."""
+    board_crop = adb_utils.crop_board(current_screen_image)
+    cell_list = make_cell_list(board_crop, cell_size=constants.downscale_res[0])
+    match_list = match_cell_with_icons(
+        icons_list,
+        cell_list,
+        has_barriers,
+        source,
+        combo_is_running=True,
+        apply_survival_logic=False,
+    )
+    current_board = Board(
+        match_list,
+        pokemon_list,
+        icons_list,
+        current_run.fake_matches,
+        current_run.remaining_moves or "5",
+        current_run.stage_score,
+        current_run.stage_name,
+    )
+    _, barrier_list, mega_name = shuffle_config_files.process_pokemon_names_list(current_board.sequence_names_list)
+    _, _, forced_mega_name = shuffle_config_files.process_pokemon_names_list(current_board.original_complete_names_list)
+    mega_candidates = {
+        name.split(constants.MEGA_PREFIX, 1)[1]
+        for name in current_board.original_complete_names_list
+        if constants.MEGA_PREFIX in name
+    }
+    has_mega = mega_name != "-"
+    if not has_mega and len(mega_candidates) > 1 and custom_utils.is_expand_mega():
+        forced_mega_name = custom_utils.search_mega_name(current_board.sequence_names_list)
+    current_board.barrier_list = barrier_list
+    current_board.mega_name = mega_name if has_mega else forced_mega_name
+    current_board.has_mega = has_mega
+
+    if not current_board.has_mega:
+        return False
+    executed = bool(execute_tapper(current_board, source))
+    if executed:
+        current_run.tapper_used_last_turn = True
+    return executed
+
+
+def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
+    """Phase 1: lightweight polling gate until combo and disruption animations finish."""
+    wait_start = time.monotonic()
+    if current_run.last_swipe_timer is not None:
+        since_swipe = custom_utils.time_difference_in_seconds(current_run.last_swipe_timer)
+        initial_delay = max(0.0, 0.4 - since_swipe)
+        if initial_delay > 0.0 and stop_event.wait(initial_delay):
+            return None, None, time.monotonic() - wait_start, 0
+
+    min_quiet = (
+        board_settle.MEOWTH_MIN_QUIET_SECONDS
+        if custom_utils.is_meowth_stage()
+        else board_settle.DEFAULT_MIN_QUIET_SECONDS
+    )
+    tracker = BoardSettleTracker(
+        pre_swipe_board=current_run.last_swiped_board_crop,
+        tapper_enabled=custom_utils.is_tapper_active(),
+        min_quiet_seconds=min_quiet,
+        now=time.monotonic(),
+    )
+
+    while not stop_event.is_set():
+        img = adb_utils.get_new_screenshot(local_save=False)
+        on_stage = adb_utils.has_icon_match(
+            img,
+            constants.ACTIVE_BOARD_IMAGE,
+            source,
+            "StageMenu",
+            extra_timeout=0,
+            click=False,
+            min_point=8,
+        )
+        if not on_stage:
+            elapsed = time.monotonic() - wait_start
+            log.debug(f"Stage ended during wait after {elapsed:.2f}s ({tracker.polls} polls)")
+            return img, False, elapsed, tracker.polls
+
+        if not current_run.has_drops and custom_utils.is_check_drops_enabled():
+            verify_drops_logic(img)
+
+        combo_active = verify_active_combo(img, source)
+        board_crop = adb_utils.crop_board(img)
+        decision = tracker.update(board_crop, combo_active, time.monotonic())
+
+        if decision == SettleDecision.CHECK_TAPPER:
+            tapped = try_mid_combo_tapper(img, icons_list, pokemon_list, has_barriers, source)
+            if tapped:
+                tracker.reset_after_tapper(time.monotonic())
+        elif decision == SettleDecision.READY:
+            elapsed = time.monotonic() - wait_start
+            log.debug(
+                f"Board settled in {elapsed:.2f}s ({tracker.polls} polls, "
+                f"last_max_diff={tracker.last_max_diff:.1f}, changed={tracker.board_changed_since_swipe})"
+            )
+            return img, True, elapsed, tracker.polls
+
+        stop_event.wait(0.15)
+
+    return None, None, time.monotonic() - wait_start, tracker.polls
+
+
+def start_from_helper(
+    pokemon_list: list[Pokemon],
+    has_barriers,
+    root: "ImageSelectorApp" = None, #type: ignore
+    source=None,
+    create_image=False,
+    skip_shuffle_move=False,
+    forced_board_image=None,
+    forced_swipe_skip=False,
+    pre_captured_screen=None,
+    pre_checked_on_stage=None,
+    wait_time: float = 0.0,
+    wait_polls: int = 0,
+) -> MatchResult:
     try:
+        t_start = time.perf_counter()
+        t_cap = 0.0
+        t_ocr = 0.0
+        t_match = 0.0
+        t_ocr_match = 0.0
+        t_metal = 0.0
+        t_solver = 0.0
+        t_swipe = 0.0
+
         log.debug(f"Starting a new {source} execution")
         icons_list = load_icon_classes(pokemon_list, has_barriers)
-        current_screen_image = adb_utils.get_new_screenshot()
+
+        if pre_captured_screen is not None:
+            current_screen_image = pre_captured_screen
+            current_run.last_screen_image = current_screen_image
+            if custom_utils.is_debug_mode_active() or custom_utils.is_extra_debug_active():
+                cv2.imwrite(constants.LAST_SCREEN_IMAGE_PATH, current_screen_image)
+        else:
+            t0 = time.perf_counter()
+            current_screen_image = adb_utils.get_new_screenshot()
+            t_cap = time.perf_counter() - t0
 
         current_run.is_combo_active = False
-        
+
         if skip_shuffle_move:
             return handle_skip_shuffle_move(icons_list, forced_board_image, has_barriers, source)
 
         if source == "loop":
-            result = verify_or_enter_stage(current_screen_image, source)
+            result = verify_or_enter_stage(current_screen_image, source, pre_checked_on_stage=pre_checked_on_stage)
             if result is not None:
                 return result
         if current_run.first_move and (custom_utils.is_survival_mode() or custom_utils.is_escalation_battle()):
+            t0 = time.perf_counter()
             current_screen_image = adb_utils.get_new_screenshot()
-        can_swipe = not forced_swipe_skip and is_swipe_enabled(source)
-        verify_drops_logic(current_screen_image)
+            t_cap += time.perf_counter() - t0
+
+        board_settled = pre_captured_screen is not None and not current_run.is_combo_active
+        can_swipe = not forced_swipe_skip and is_swipe_enabled(source, board_settled=board_settled)
+        if pre_captured_screen is None:
+            verify_drops_logic(current_screen_image)
         if not can_swipe and (custom_utils.is_meowth_stage() or not custom_utils.is_tapper_active()):
             return MatchResult()
         initialize_run_flags()
-        moves_left, current_score, current_stage_name = get_stage_parameters(current_screen_image)
-        cell_list = make_cell_list(adb_utils.crop_board(current_screen_image))
-        match_list = match_cell_with_icons(icons_list, cell_list, has_barriers, source, current_run.is_combo_active, current_stage_name)
+
+        t_om_start = time.perf_counter()
+        def _timed_ocr(img):
+            s = time.perf_counter()
+            out = get_stage_parameters(img)
+            return out, time.perf_counter() - s
+
+        ocr_future = _worker_pool.submit(_timed_ocr, current_screen_image)
+
+        t_m0 = time.perf_counter()
+        board_crop = adb_utils.crop_board(current_screen_image)
+        cell_list = make_cell_list(board_crop, cell_size=constants.downscale_res[0])
+        match_list = match_cell_with_icons(
+            icons_list,
+            cell_list,
+            has_barriers,
+            source,
+            current_run.is_combo_active,
+            current_stage_name="",
+            apply_survival_logic=False,
+        )
+        t_match = time.perf_counter() - t_m0
+
+        (moves_left, current_score, current_stage_name), t_ocr = ocr_future.result()
+        t_ocr_match = time.perf_counter() - t_om_start
+
+        if source == "loop" and custom_utils.is_survival_mode():
+            survival_mode_custom_logics1(match_list, icons_list, current_stage_name)
+
         current_board = Board(match_list, pokemon_list, icons_list, current_run.fake_matches, moves_left, current_score, current_stage_name)
         moves_left_int = custom_utils.safe_convert_to_int(current_board.moves_left, -1)
         if not custom_utils.is_timed_stage() and not current_run.is_combo_active:
+            t0 = time.perf_counter()
             expected_board, clear_pending = metal_tracker.resolve_expected_board(
                 scanned_names=current_board.sequence_names_list,
                 moves_left_int=moves_left_int,
@@ -546,13 +816,20 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
             current_run.tapper_used_last_turn = False
             if moves_left_int >= 0:
                 current_run.last_scan_moves_left = moves_left_int
+            t_metal = time.perf_counter() - t0
         shuffle_config_files.update_shuffle_move_files(current_board, source)
 
         if verify_and_execute_tapper(source, current_board):
             current_run.tapper_used_last_turn = True
             return MatchResult()
-        
+
+        if not can_swipe:
+            log.debug("Skipping Shuffle-Move solver: can_swipe is False")
+            return MatchResult()
+
+        t0 = time.perf_counter()
         result = socket_utils.loadNewBoard()
+        t_solver = time.perf_counter() - t0
 
         if can_swipe and custom_utils.is_puzzle_stage():
             can_swipe = execute_puzzle_logic(current_board, current_screen_image, source)
@@ -565,15 +842,16 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
         if moves_left_int == -1:
             log.warning(f"Could not parse moves_left '{current_board.moves_left}', assuming moves remain")
         if can_swipe and (moves_left_int > 0 or moves_left_int == -1):
+            t0 = time.perf_counter()
             swiped = adb_utils.execute_play(result, current_board, source)
+            t_swipe = time.perf_counter() - t0
             if swiped:
+                current_run.last_swiped_board_crop = board_crop
                 r1, c1, r2, c2 = custom_utils.extract_result_position(result)
                 if r1 is not None:
                     current_run.pending_move = f"{r1},{c1} -> {r2},{c2}"
                     current_run.pre_move_moves_left = moves_left_int if moves_left_int >= 0 else None
                     current_run.pre_move_board = list(current_board.sequence_names_list)
-            if source == "loop" and (custom_utils.is_survival_mode() or custom_utils.is_fast_swipe()) and swiped and not custom_utils.is_tapper_active():
-                time.sleep(2)
             if custom_utils.is_debug_mode_active() and swiped:
                 save_debug_objects(result, match_list, source == "manual")
         elif not can_swipe:
@@ -581,7 +859,12 @@ def start_from_helper(pokemon_list: list[Pokemon], has_barriers, root: "ImageSel
         else:
             log.debug(f"Skipping swipe: moves_left={current_board.moves_left} (parsed={moves_left_int})")
 
-
+        total = time.perf_counter() - t_start
+        log.info(
+            f"Timing: total={total:.2f}s (wait={wait_time:.2f}s/{wait_polls}p, "
+            f"cap={t_cap:.2f}s, ocr+match={t_ocr_match:.2f}s [ocr={t_ocr:.2f}s, match={t_match:.2f}s], "
+            f"metal={t_metal:.2f}s, solver={t_solver:.2f}s, swipe={t_swipe:.2f}s)"
+        )
 
         result_image = None
 

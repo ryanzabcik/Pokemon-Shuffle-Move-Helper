@@ -70,6 +70,13 @@ class ExecutionVariable:
         self.last_written_board: Optional[list[str]] = None
         self.last_scan_moves_left: Optional[int] = None
         self.tapper_used_last_turn: bool = False
+        self.last_screen_image = None
+        self.last_swiped_board_crop = None
+        self.last_moves_crop = None
+        self.last_moves_ocr_value: str = ""
+        self.last_score_crop = None
+        self.last_score_ocr_value: str = ""
+        self.cached_stage_name_id = None
 
     def clear_survival_variables(self):
         self.survival_mode_current_stage_loop_count = 0
@@ -111,6 +118,12 @@ class ExecutionVariable:
         self.stage_shuflle_move_id = ""
         self.stage_score = ""
         self.remaining_moves = ""
+        self.last_swiped_board_crop = None
+        self.last_moves_crop = None
+        self.last_moves_ocr_value = ""
+        self.last_score_crop = None
+        self.last_score_ocr_value = ""
+        self.cached_stage_name_id = None
         if not keep_id and not keep_metal:
             self.pending_move = None
             self.pre_move_moves_left = None
@@ -119,6 +132,7 @@ class ExecutionVariable:
             self.last_scan_moves_left = None
             self.tapper_used_last_turn = False
         if not keep_id:
+            self.last_screen_image = None
             self.id = None
             self.clear_fake_matches()
 

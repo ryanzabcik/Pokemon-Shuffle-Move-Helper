@@ -28,6 +28,9 @@ class CustomImage():
     def __init__(self, image):
         self.image = image
         self.embed = loaded_embedder.create_embed_from_np(image)
+        raw_vec = np.asarray(self.embed.embedding, dtype=np.float32)
+        norm = float(np.linalg.norm(raw_vec))
+        self.embed_vec = (raw_vec / norm) if norm > 0.0 else raw_vec
 
 class Icon():
 
@@ -92,6 +95,15 @@ class Match():
             self.cosine_similarity, self.match_icon = max(cosine_tuples_list, key=lambda x: x[0])
         else:
             self.cosine_similarity, self.match_icon = (0, None)
+
+    @classmethod
+    def from_precomputed(cls, board_icon, name: str, cosine_similarity: float, match_icon):
+        instance = cls.__new__(cls)
+        instance.name = name
+        instance.board_icon = board_icon
+        instance.cosine_similarity = cosine_similarity
+        instance.match_icon = match_icon
+        return instance
 
     def __repr__(self):
         return f"{self.name} - {self.cosine_similarity}"

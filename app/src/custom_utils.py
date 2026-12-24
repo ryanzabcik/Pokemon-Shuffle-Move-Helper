@@ -185,8 +185,18 @@ def concatenate_cv2_list_as_full_grid(image_list, grid_size=(6, 6), spacing=10):
     return result_image
 
 
-def make_cell_list_from_img(img):
+def make_cell_list_from_img(img, cell_size=None):
     height, width = img.shape[:2]
+
+    if cell_size is not None:
+        target_size = cell_size * 6
+        if height != target_size or width != target_size:
+            img = cv2.resize(img, (target_size, target_size))
+        smaller_images = []
+        for y in range(0, target_size, cell_size):
+            for x in range(0, target_size, cell_size):
+                smaller_images.append(img[y:y+cell_size, x:x+cell_size])
+        return smaller_images
 
     new_height = height - (height % 6)
     new_width = width - (width % 6)
@@ -669,12 +679,14 @@ def verify_or_update_png_path(path) -> Path:
         path = path.with_suffix(".png")
     return path
 
-def add_red_marker(image_path, points_list, marker_radius=20, transparency=0.7):
-    # Load the image
-    image = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
-    
-    if image is None:
-        raise ValueError(f"Image not found at path: {image_path}")
+def add_red_marker(image_source, points_list, marker_radius=20, transparency=0.7):
+    # Load the image from path or copy an existing ndarray
+    if isinstance(image_source, np.ndarray):
+        image = image_source.copy()
+    else:
+        image = cv2.imread(str(image_source), cv2.IMREAD_UNCHANGED)
+        if image is None:
+            raise ValueError(f"Image not found at path: {image_source}")
 
     # Check if image has an alpha channel
     if image.shape[2] == 3:
@@ -891,7 +903,8 @@ def save_extra_debug_image(points_list, suffix):
         image_path = Path(newpath, f"{datetime.now().strftime('%Y_%m_%d_%H_%M_%S_%f')[:-3]}_{suffix}.jpeg")
     else:
         image_path = Path(constants.DEBUG_EXTRA_IMAGE_FOLDER, f"{datetime.now().strftime('%Y_%m_%d_%H_%M_%S_%f')[:-3]}_{suffix}.jpeg")
-    image_with_markers = custom_utils.add_red_marker(constants.LAST_SCREEN_IMAGE_PATH, points_list)
+    image_source = current_run.last_screen_image if current_run.last_screen_image is not None else constants.LAST_SCREEN_IMAGE_PATH
+    image_with_markers = custom_utils.add_red_marker(image_source, points_list)
     custom_utils.compress_image_and_save(image_with_markers, image_path.as_posix(), initial_quality=6)
 
 

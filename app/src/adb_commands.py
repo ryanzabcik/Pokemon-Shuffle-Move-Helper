@@ -1,19 +1,25 @@
 from src import constants, custom_utils, screen_utils, log_utils
 from src.execution_variables import current_run
 import re
+import struct
 import adbutils
+import cv2
+import numpy as np
+from PIL import Image
 import time
 
 log = log_utils.get_logger()
 _active_display_id = None
 _input_display_id = None
+_use_raw_screencap = None
 
 def update_adb_connection(reconfigure_screen):
-    global _active_display_id, _input_display_id
+    global _active_display_id, _input_display_id, _use_raw_screencap
     log.info("Starting update_adb_connection")
     current_run.adb_device = None
     _active_display_id = None
     _input_display_id = None
+    _use_raw_screencap = None
     # Initialize the ADB client
     adb = adbutils.AdbClient(host="127.0.0.1", port=5037)
 
@@ -168,8 +174,97 @@ def _get_display_indices():
         return []
 
 
+def _capture_raw_screencap_bgr():
+    """Capture default display via raw `screencap` (RGBA_8888) and return BGR ndarray."""
+    raw = current_run.adb_device.shell(["screencap"], encoding=None) #type: ignore
+    if not raw or len(raw) < 16:
+        return None
+    w, h, fmt = struct.unpack_from("<III", raw, 0)
+    if fmt != 1 or w <= 0 or h <= 0:
+        return None
+    pixel_bytes = w * h * 4
+    header_len = len(raw) - pixel_bytes
+    if header_len not in (12, 16):
+        return None
+    rgba = np.frombuffer(raw, dtype=np.uint8, offset=header_len).reshape((h, w, 4))
+    bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+    if not bgr.any():
+        return None
+    return bgr
+
+
+def _probe_capture_mode():
+    """Benchmark raw vs PNG screencap once on default display and pick the faster one."""
+    global _use_raw_screencap
+    raw_img = None
+    raw_dt = float("inf")
+    try:
+        t0 = time.perf_counter()
+        raw_img = _capture_raw_screencap_bgr()
+        raw_dt = time.perf_counter() - t0
+    except Exception as ex:
+        log.debug(f"Raw screencap probe failed, using PNG screenshot: {ex}")
+        raw_img = None
+
+    png_img = None
+    png_dt = float("inf")
+    try:
+        t0 = time.perf_counter()
+        pil_img = current_run.adb_device.screenshot(display_id=_active_display_id) #type: ignore
+        if pil_img is not None and not _is_black_image(pil_img):
+            png_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            png_dt = time.perf_counter() - t0
+    except Exception as ex:
+        log.debug(f"PNG screencap probe failed: {ex}")
+
+    if raw_img is not None and raw_dt < png_dt:
+        _use_raw_screencap = True
+        log.info(f"ADB capture mode: raw screencap ({raw_dt*1000:.0f}ms vs PNG {png_dt*1000:.0f}ms)")
+        return raw_img
+    if png_img is not None:
+        _use_raw_screencap = False
+        log.info(f"ADB capture mode: PNG screencap ({png_dt*1000:.0f}ms vs raw {raw_dt*1000:.0f}ms)")
+        return png_img
+    if raw_img is not None:
+        _use_raw_screencap = True
+        log.info(f"ADB capture mode: raw screencap ({raw_dt*1000:.0f}ms, PNG unavailable)")
+        return raw_img
+    return None
+
+
+def adb_run_screenshot_cv2(skip_on_error=False):
+    """Capture screen and return a BGR OpenCV ndarray, auto-selecting raw vs PNG mode."""
+    global _active_display_id, _input_display_id, _use_raw_screencap
+    try:
+        if _active_display_id is None:
+            if _use_raw_screencap is None:
+                probed = _probe_capture_mode()
+                if probed is not None:
+                    return probed
+            elif _use_raw_screencap:
+                try:
+                    bgr = _capture_raw_screencap_bgr()
+                    if bgr is not None:
+                        return bgr
+                    log.warning("Raw screencap returned invalid/black frame; falling back to PNG screenshot")
+                except Exception as ex:
+                    log.warning(f"Raw screencap failed, falling back to PNG screenshot: {ex}")
+                _use_raw_screencap = False
+
+        img = adb_run_screenshot(skip_on_error=True)
+        if img is None:
+            return None
+        return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+    except Exception as ex:
+        log.warning(f"adb_run_screenshot_cv2 failed: {ex}")
+        if skip_on_error:
+            return None
+        update_adb_connection(reconfigure_screen=True)
+        return adb_run_screenshot_cv2(skip_on_error=True)
+
+
 def adb_run_screenshot(skip_on_error=False):
-    global _active_display_id, _input_display_id
+    global _active_display_id, _input_display_id, _use_raw_screencap
     try:
         img = current_run.adb_device.screenshot(display_id=_active_display_id) #type: ignore
         if _is_black_image(img):
@@ -180,6 +275,7 @@ def adb_run_screenshot(skip_on_error=False):
                 if not _is_black_image(candidate):
                     _active_display_id = did
                     _input_display_id = None
+                    _use_raw_screencap = False
                     log.info(f"Switched ADB screenshot display_id index to {did}")
                     return candidate
         return img
@@ -203,8 +299,9 @@ def adb_run_screen_size(skip_on_error=False):
 
 
 def configure_screen_for_resolution(resolution):
-    global _input_display_id
+    global _input_display_id, _use_raw_screencap
     _input_display_id = None
+    _use_raw_screencap = None
     resolution = re.sub(r"\s+", "", resolution)
     if resolution in constants.RESOLUTIONS:
         screen_utils.update_screen(constants.RESOLUTIONS[resolution], resolution=resolution)

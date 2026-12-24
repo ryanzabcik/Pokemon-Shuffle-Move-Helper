@@ -1,8 +1,8 @@
 import os
 import math
 import cv2
-from src import constants, icon_register, sleep_utils
-from src.adb_commands import adb_run_screenshot, adb_run_swipe, adb_run_tap, configure_screen_for_resolution, update_adb_connection
+from src import constants, icon_register, sleep_utils, board_settle
+from src.adb_commands import adb_run_screenshot, adb_run_screenshot_cv2, adb_run_swipe, adb_run_tap, configure_screen_for_resolution, update_adb_connection
 from src.execution_variables import current_run
 import numpy as np
 import math
@@ -21,15 +21,18 @@ from datetime import datetime
 log = log_utils.get_logger()
 
 
-def get_new_screenshot(local_save=True):
+def get_new_screenshot(local_save=None):
     try:
-        pil_screenshot = adb_run_screenshot()
-        if pil_screenshot is not None:
-            w, h = pil_screenshot.size
-            res = f"{w}x{h}"
-            if not get_screen().loaded or get_screen().resolution != res:
-                configure_screen_for_resolution(res)
-        img = custom_utils.pil_to_cv2(pil_screenshot)
+        img = adb_run_screenshot_cv2()
+        if img is None:
+            raise RuntimeError("ADB screenshot returned None")
+        h, w = img.shape[:2]
+        res = f"{w}x{h}"
+        if not get_screen().loaded or get_screen().resolution != res:
+            configure_screen_for_resolution(res)
+        current_run.last_screen_image = img
+        if local_save is None:
+            local_save = bool(custom_utils.is_debug_mode_active() or custom_utils.is_extra_debug_active())
         if local_save:
             cv2.imwrite(constants.LAST_SCREEN_IMAGE_PATH, img)
         current_run.abd_not_found_count = 0
@@ -570,6 +573,8 @@ def _ocr_pill_digits(original_image, r, allow_colon=False):
                 cleaned[labels == i] = 255
         # Fall back to the unfiltered mask if border filtering removed everything (e.g. tight crop).
         final_mask = cleaned if np.any(cleaned) else mask
+        if cv2.countNonZero(final_mask) < 15:
+            return ""
         inv = 255 - final_mask
         inv = cv2.copyMakeBorder(inv, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
         for psm in psms:
@@ -597,11 +602,14 @@ def _ocr_pill_digits(original_image, r, allow_colon=False):
         fallback = get_label_with_tuple(original_image, r, config=f"--psm 7 -c tessedit_char_whitelist={whitelist}")
     return fallback
 
-def get_moves_left(original_image):
+def get_moves_left(original_image, use_cache=False):
     r = get_screen().get_position("MovesLeft")
     if r is None:
         log.warning(f"Position 'MovesLeft' not found for resolution '{get_screen().resolution}' (loaded={get_screen().loaded})")
         return ""
+    crop = original_image[r[1]:r[3], r[0]:r[2]]
+    if use_cache and current_run.last_moves_ocr_value and board_settle.crops_are_identical(crop, current_run.last_moves_crop):
+        return current_run.last_moves_ocr_value
     moves = _ocr_pill_digits(original_image, r, allow_colon=True)
     if ":" in moves:
         _, seconds = process_time(moves)
@@ -616,15 +624,25 @@ def get_moves_left(original_image):
             moves = str(seconds)
     else:
         moves = re.sub(r'\D', '', moves)
+    if use_cache and moves:
+        current_run.last_moves_crop = crop.copy()
+        current_run.last_moves_ocr_value = moves
     return moves
 
-def get_current_score(original_image):
+def get_current_score(original_image, use_cache=False):
     r = get_screen().get_position("Score")
     if r is None:
         log.warning(f"Position 'Score' not found for resolution '{get_screen().resolution}' (loaded={get_screen().loaded})")
         return ""
+    crop = original_image[r[1]:r[3], r[0]:r[2]]
+    if use_cache and current_run.last_score_ocr_value and board_settle.crops_are_identical(crop, current_run.last_score_crop):
+        return current_run.last_score_ocr_value
     score = _ocr_pill_digits(original_image, r, allow_colon=False)
-    return re.sub(r'\D', '', score)
+    score = re.sub(r'\D', '', score)
+    if use_cache and score:
+        current_run.last_score_crop = crop.copy()
+        current_run.last_score_ocr_value = score
+    return score
 
 def get_label(original_image, label, config=""):
     r = get_screen().get_position(label)

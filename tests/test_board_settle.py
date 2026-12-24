@@ -1,0 +1,266 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import cv2
+import numpy as np
+
+APP_DIR = Path(__file__).resolve().parent.parent / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from src import board_settle
+from src.board_settle import BoardSettleTracker, SettleDecision
+
+
+def make_board_img(base_val: int = 80, size: int = 192) -> np.ndarray:
+    """Create a synthetic BGR 6x6 board image with a uniform background value."""
+    return np.full((size, size, 3), base_val, dtype=np.uint8)
+
+
+def paint_cell(img: np.ndarray, row: int, col: int, val: int) -> np.ndarray:
+    """Return a copy of img with one cell filled with a new value."""
+    out = img.copy()
+    cell = out.shape[0] // 6
+    out[row * cell : (row + 1) * cell, col * cell : (col + 1) * cell] = val
+    return out
+
+
+class TestBoardSettleHelpers(unittest.TestCase):
+    def test_downsample_and_single_cell_diff(self):
+        img_a = make_board_img(50, size=360)
+        img_b = paint_cell(img_a, 2, 4, 200)
+
+        small_a = board_settle.downsample_board_for_diff(img_a)
+        small_b = board_settle.downsample_board_for_diff(img_b)
+        self.assertEqual(small_a.shape, (board_settle.SETTLE_BOARD_SIZE, board_settle.SETTLE_BOARD_SIZE))
+
+        diffs = board_settle.compute_board_cell_diffs(small_a, small_b)
+        self.assertEqual(diffs.shape, (36,))
+        self.assertEqual(board_settle.count_moving_cells(diffs), 1)
+        self.assertFalse(board_settle.is_board_stable(diffs))
+        self.assertGreater(diffs[2 * 6 + 4], 100.0)
+        self.assertEqual(float(diffs[0]), 0.0)
+
+    def test_grid_border_jitter_ignored(self):
+        img_a = make_board_img(100, size=192)
+        img_b = img_a.copy()
+        # Paint only outer 1px border of cell (1, 1) — inside CELL_BORDER_TRIM (2px)
+        img_b[32, 32:64] = 255
+        img_b[63, 32:64] = 255
+
+        diffs = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(img_b),
+        )
+        self.assertTrue(board_settle.is_board_stable(diffs))
+        self.assertEqual(float(np.max(diffs)), 0.0)
+
+    def test_sparkle_noise_below_threshold_is_stable(self):
+        img_a = make_board_img(100, size=192)
+        img_b = make_board_img(104, size=192)  # diff = 4 < threshold (9.0)
+
+        diffs = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(img_b),
+        )
+        self.assertTrue(board_settle.is_board_stable(diffs))
+        self.assertEqual(board_settle.count_moving_cells(diffs), 0)
+
+    def test_crops_are_identical(self):
+        crop_a = np.full((30, 80, 3), 120, dtype=np.uint8)
+        crop_b = np.full((30, 80, 3), 121, dtype=np.uint8)
+        crop_c = np.full((30, 80, 3), 180, dtype=np.uint8)
+        crop_small = np.full((20, 80, 3), 120, dtype=np.uint8)
+
+        self.assertTrue(board_settle.crops_are_identical(crop_a, crop_b))
+        self.assertFalse(board_settle.crops_are_identical(crop_a, crop_c))
+        self.assertFalse(board_settle.crops_are_identical(crop_a, crop_small))
+        self.assertFalse(board_settle.crops_are_identical(None, crop_a))
+
+
+class TestBoardSettleTracker(unittest.TestCase):
+    def test_normal_motion_then_quiet_becomes_ready(self):
+        pre = make_board_img(40)
+        f1 = paint_cell(pre, 0, 0, 180)
+        f2 = paint_cell(pre, 1, 0, 180)  # falling tile
+        f3 = paint_cell(pre, 2, 0, 180)  # landed
+
+        tracker = BoardSettleTracker(
+            pre_swipe_board=pre,
+            min_quiet_seconds=0.75,
+            min_stable_frames=2,
+            now=0.0,
+        )
+        self.assertEqual(tracker.update(f1, False, now=0.1), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(f2, False, now=0.3), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(f3, False, now=0.5), SettleDecision.WAIT)
+        # Quiet starts at 0.7 (1st stable comparison)
+        self.assertEqual(tracker.update(f3, False, now=0.7), SettleDecision.WAIT)
+        # 2nd stable comparison, but only 0.2s quiet -> still WAIT
+        self.assertEqual(tracker.update(f3, False, now=0.9), SettleDecision.WAIT)
+        # Quiet reached 0.8s >= 0.75s -> READY
+        self.assertEqual(tracker.update(f3, False, now=1.5), SettleDecision.READY)
+
+    def test_boss_disruption_resets_quiet_timer(self):
+        pre = make_board_img(40)
+        settled = paint_cell(pre, 0, 0, 180)
+        disrupted = paint_cell(settled, 3, 2, 240)  # 1-cell disruption
+
+        tracker = BoardSettleTracker(
+            pre_swipe_board=pre,
+            min_quiet_seconds=0.75,
+            min_stable_frames=2,
+            now=0.0,
+        )
+        self.assertEqual(tracker.update(settled, False, now=0.1), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(settled, False, now=0.3), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(settled, False, now=0.6), SettleDecision.WAIT)
+        # Disruption strikes before 0.75s quiet completes!
+        self.assertEqual(tracker.update(disrupted, False, now=0.7), SettleDecision.WAIT)
+        self.assertEqual(tracker.quiet_frames, 0)
+        self.assertIsNone(tracker.quiet_since)
+        # Needs a full new quiet window on the post-disruption board
+        self.assertEqual(tracker.update(disrupted, False, now=0.9), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(disrupted, False, now=1.2), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(disrupted, False, now=1.7), SettleDecision.READY)
+
+    def test_rejected_swipe_fast_exit(self):
+        pre = make_board_img(75)
+        tracker = BoardSettleTracker(
+            pre_swipe_board=pre,
+            no_change_timeout=1.2,
+            max_wait_seconds=15.0,
+            now=0.0,
+        )
+        self.assertEqual(tracker.update(pre, False, now=0.2), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(pre, False, now=0.8), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(pre, False, now=1.25), SettleDecision.READY)
+        self.assertFalse(tracker.board_changed_since_swipe)
+
+    def test_tapper_pause_detection_and_reset(self):
+        pre = make_board_img(40)
+        falling_a = make_board_img(60)
+        falling_b = make_board_img(180)
+        # Frozen board with 3 glowing Mega cells
+        glow1 = pre.copy()
+        glow2 = paint_cell(paint_cell(paint_cell(pre, 2, 1, 220), 2, 2, 220), 2, 3, 220)
+
+        tracker = BoardSettleTracker(
+            pre_swipe_board=pre,
+            tapper_enabled=True,
+            now=0.0,
+        )
+        self.assertEqual(tracker.update(falling_a, True, now=0.1), SettleDecision.WAIT)
+        # Entire board changed -> WAIT (not a tapper pause)
+        self.assertEqual(tracker.update(falling_b, True, now=0.3), SettleDecision.WAIT)
+        self.assertEqual(tracker.tapper_stable_frames, 0)
+        # Now board is frozen except 3 glowing cells
+        self.assertEqual(tracker.update(glow1, True, now=0.5), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(glow2, True, now=0.7), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(glow1, True, now=0.9), SettleDecision.CHECK_TAPPER)
+
+        tracker.reset_after_tapper(now=1.0)
+        self.assertIsNone(tracker.prev_small)
+        self.assertEqual(tracker.tapper_stable_frames, 0)
+        self.assertEqual(tracker.update(falling_a, True, now=1.1), SettleDecision.WAIT)
+
+    def test_safety_caps_prevent_infinite_wait(self):
+        pre = make_board_img(40)
+        alt_a = make_board_img(20)
+        alt_b = make_board_img(220)
+
+        # Max wait cap during endless combo
+        t_combo = BoardSettleTracker(pre_swipe_board=pre, max_wait_seconds=3.0, now=0.0)
+        t_combo.update(alt_a, True, now=0.5)
+        self.assertEqual(t_combo.update(alt_b, True, now=2.5), SettleDecision.WAIT)
+        self.assertEqual(t_combo.update(alt_a, True, now=3.1), SettleDecision.READY)
+
+        # Post-combo safety cap when board keeps shimmering without combo badge
+        t_post = BoardSettleTracker(
+            pre_swipe_board=pre,
+            max_wait_seconds=15.0,
+            max_post_combo_wait_seconds=2.0,
+            now=0.0,
+        )
+        t_post.update(alt_a, True, now=1.0)
+        t_post.update(alt_b, True, now=2.0)  # last_combo_at = 2.0
+        self.assertEqual(t_post.update(alt_a, False, now=3.5), SettleDecision.WAIT)
+        self.assertEqual(t_post.update(alt_b, False, now=4.1), SettleDecision.READY)
+
+
+class TestOcrAndVectorizedMatching(unittest.TestCase):
+    def test_ocr_pill_digits_skips_blank_mask(self):
+        import importlib
+        import types
+
+        # Avoid triggering update_adb_connection on import by checking existing or mocking
+        fake_adb_cmds = types.ModuleType("src.adb_commands")
+        for fn in (
+            "adb_run_screenshot",
+            "adb_run_screenshot_cv2",
+            "adb_run_swipe",
+            "adb_run_tap",
+            "configure_screen_for_resolution",
+            "update_adb_connection",
+        ):
+            setattr(fake_adb_cmds, fn, lambda *a, **kw: None)
+
+        prev_mod = sys.modules.get("src.adb_commands")
+        sys.modules["src.adb_commands"] = fake_adb_cmds
+        try:
+            if "src.adb_utils" in sys.modules:
+                adb_utils = sys.modules["src.adb_utils"]
+            else:
+                adb_utils = importlib.import_module("src.adb_utils")
+            # Dark image with yellow-ish digits (no white pixels -> white_mask is blank)
+            img = np.full((60, 120, 3), 20, dtype=np.uint8)
+            cv2.putText(img, "5", (40, 48), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 220, 255), 4)
+            with mock.patch.object(adb_utils.pytesseract, "image_to_string", return_value="5") as mock_ocr:
+                res = adb_utils._ocr_pill_digits(img, (0, 0, 120, 60), allow_colon=False)
+                self.assertEqual(res, "5")
+                # Should skip the 3 blank white_mask PSM attempts and succeed on first Otsu call
+                self.assertEqual(mock_ocr.call_count, 1)
+        finally:
+            if prev_mod is not None:
+                sys.modules["src.adb_commands"] = prev_mod
+            else:
+                sys.modules.pop("src.adb_commands", None)
+
+    def test_vectorized_cosine_matches_reference(self):
+        from types import SimpleNamespace
+        from src.embed import loaded_embedder
+        from src import match_icons, classes
+
+        rng = np.random.default_rng(42)
+        icons_list = []
+        raw_imgs = []
+        for idx in range(5):
+            img = rng.integers(0, 255, (128, 128, 3), dtype=np.uint8)
+            raw_imgs.append(img)
+            embed = loaded_embedder.create_embed_from_np(img)
+            vec = np.asarray(embed.embedding, dtype=np.float32)
+            vec = vec / (np.linalg.norm(vec) + 1e-12)
+            fake_ci = SimpleNamespace(image=img, embed=embed, embed_vec=vec)
+            fake_icon = SimpleNamespace(name=f"Icon_{idx}", images_list=[fake_ci])
+            icons_list.append(fake_icon)
+
+        # Query with each icon image plus a blended image
+        query_cells = raw_imgs + [cv2.addWeighted(raw_imgs[0], 0.7, raw_imgs[3], 0.3, 0)]
+        match_icons._icon_matrix_cache.clear()
+        vec_matches = match_icons.match_cells_vectorized(query_cells, icons_list, has_barriers=False)
+
+        self.assertEqual(len(vec_matches), len(query_cells))
+        for cell, vm in zip(query_cells, vec_matches):
+            cell_embed = loaded_embedder.create_embed_from_np(cell)
+            best_ref = max(
+                (classes.Match(cell, cell_embed, ic) for ic in icons_list),
+                key=lambda m: m.cosine_similarity,
+            )
+            self.assertEqual(vm.name, best_ref.name)
+            self.assertAlmostEqual(vm.cosine_similarity, best_ref.cosine_similarity, places=4)
+
+
+if __name__ == "__main__":
+    unittest.main()
