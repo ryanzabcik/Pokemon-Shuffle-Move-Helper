@@ -13,18 +13,20 @@ import numpy as np
 
 SETTLE_BOARD_SIZE = 192  # 6 x 32px cells
 CELL_BORDER_TRIM = 2  # Trim grid lines -> 28x28 interior per cell
+CELL_POOL_SIZE = 7  # Downsample 28x28 cell interior -> 7x7 to ignore glint/wobble
 NUM_ROWS = 6
 NUM_COLS = 6
 
-CELL_MOTION_THRESHOLD = 9.0
-PRE_SWIPE_CHANGE_THRESHOLD = 10.0
+CELL_MOTION_THRESHOLD = 12.0
+PRE_SWIPE_CHANGE_THRESHOLD = 12.0
 
 DEFAULT_MIN_QUIET_SECONDS = 0.75
-MEOWTH_MIN_QUIET_SECONDS = 1.1
-DEFAULT_MIN_STABLE_FRAMES = 2
+MEOWTH_MIN_QUIET_SECONDS = 1.2
+FAST_SWIPE_MIN_QUIET_SECONDS = 0.35
+DEFAULT_MIN_STABLE_FRAMES = 1
 DEFAULT_NO_CHANGE_TIMEOUT = 1.2
-DEFAULT_MAX_WAIT_SECONDS = 15.0
-DEFAULT_MAX_POST_COMBO_WAIT_SECONDS = 6.0
+DEFAULT_MAX_WAIT_SECONDS = 12.0
+DEFAULT_MAX_POST_COMBO_WAIT_SECONDS = 3.5
 
 TAPPER_MAX_MOVING_CELLS = 6
 TAPPER_STABLE_FRAMES = 2
@@ -37,29 +39,25 @@ class SettleDecision(Enum):
 
 
 def downsample_board_for_diff(board_img: np.ndarray) -> np.ndarray:
-    """Convert a cropped board image to grayscale and resize to SETTLE_BOARD_SIZE."""
-    if board_img.ndim == 3:
-        if board_img.shape[2] == 4:
-            gray = cv2.cvtColor(board_img, cv2.COLOR_BGRA2GRAY)
-        else:
-            gray = cv2.cvtColor(board_img, cv2.COLOR_BGR2GRAY)
+    """Resize a cropped board image to SETTLE_BOARD_SIZE (BGR preserved) and blur."""
+    if board_img.ndim == 3 and board_img.shape[2] == 4:
+        img = cv2.cvtColor(board_img, cv2.COLOR_BGRA2BGR)
     else:
-        gray = board_img
-    if gray.shape[0] != SETTLE_BOARD_SIZE or gray.shape[1] != SETTLE_BOARD_SIZE:
-        gray = cv2.resize(
-            gray,
+        img = board_img
+    if img.shape[0] != SETTLE_BOARD_SIZE or img.shape[1] != SETTLE_BOARD_SIZE:
+        img = cv2.resize(
+            img,
             (SETTLE_BOARD_SIZE, SETTLE_BOARD_SIZE),
             interpolation=cv2.INTER_AREA,
         )
-    return gray
+    return cv2.GaussianBlur(img, (7, 7), 0)
 
 
 def compute_board_cell_diffs(
     prev_small: np.ndarray,
     curr_small: np.ndarray,
 ) -> np.ndarray:
-    """Compute a length-36 float32 array of per-cell mean absolute diffs."""
-    diff = cv2.absdiff(prev_small, curr_small)
+    """Compute a length-36 float32 array of coarse per-cell mean absolute diffs."""
     cell_size = SETTLE_BOARD_SIZE // NUM_ROWS
     trim = CELL_BORDER_TRIM
     diffs = np.empty(NUM_ROWS * NUM_COLS, dtype=np.float32)
@@ -70,7 +68,17 @@ def compute_board_cell_diffs(
         for c in range(NUM_COLS):
             x0 = c * cell_size + trim
             x1 = (c + 1) * cell_size - trim
-            diffs[idx] = float(np.mean(diff[y0:y1, x0:x1]))
+            prev_cell = cv2.resize(
+                prev_small[y0:y1, x0:x1],
+                (CELL_POOL_SIZE, CELL_POOL_SIZE),
+                interpolation=cv2.INTER_AREA,
+            )
+            curr_cell = cv2.resize(
+                curr_small[y0:y1, x0:x1],
+                (CELL_POOL_SIZE, CELL_POOL_SIZE),
+                interpolation=cv2.INTER_AREA,
+            )
+            diffs[idx] = float(np.mean(cv2.absdiff(prev_cell, curr_cell)))
             idx += 1
     return diffs
 
@@ -117,6 +125,7 @@ class BoardSettleTracker:
         self,
         pre_swipe_board: Optional[np.ndarray] = None,
         tapper_enabled: bool = False,
+        ignore_combo: bool = False,
         min_quiet_seconds: float = DEFAULT_MIN_QUIET_SECONDS,
         min_stable_frames: int = DEFAULT_MIN_STABLE_FRAMES,
         no_change_timeout: float = DEFAULT_NO_CHANGE_TIMEOUT,
@@ -126,6 +135,7 @@ class BoardSettleTracker:
         now: Optional[float] = None,
     ):
         self.tapper_enabled = tapper_enabled
+        self.ignore_combo = ignore_combo
         self.min_quiet_seconds = min_quiet_seconds
         self.min_stable_frames = min_stable_frames
         self.no_change_timeout = no_change_timeout
@@ -140,6 +150,7 @@ class BoardSettleTracker:
             else None
         )
         self.prev_small: Optional[np.ndarray] = None
+        self.prev_time: Optional[float] = None
         self.started_at: float = current_time
         self.last_combo_at: Optional[float] = None
         self.quiet_since: Optional[float] = None
@@ -147,11 +158,14 @@ class BoardSettleTracker:
         self.tapper_stable_frames: int = 0
         self.board_changed_since_swipe: bool = pre_swipe_board is None
         self.last_max_diff: float = 0.0
+        self.last_p90_diff: float = 0.0
+        self.last_moving_cells: int = 0
         self.polls: int = 0
 
     def reset_after_tapper(self, now: Optional[float] = None) -> None:
         current_time = time.monotonic() if now is None else now
         self.prev_small = None
+        self.prev_time = None
         self.quiet_since = None
         self.quiet_frames = 0
         self.tapper_stable_frames = 0
@@ -167,31 +181,35 @@ class BoardSettleTracker:
         current_time = time.monotonic() if now is None else now
         self.polls += 1
         curr_small = downsample_board_for_diff(board_img)
+        effective_combo = False if self.ignore_combo else is_combo_active
 
         if self.pre_swipe_small is not None and not self.board_changed_since_swipe:
             pre_diffs = compute_board_cell_diffs(self.pre_swipe_small, curr_small)
             if (
                 count_moving_cells(pre_diffs, PRE_SWIPE_CHANGE_THRESHOLD) >= 1
-                or is_combo_active
+                or effective_combo
             ):
                 self.board_changed_since_swipe = True
 
         if self.prev_small is None:
             self.prev_small = curr_small
-            if not is_combo_active and self.board_changed_since_swipe:
-                self.quiet_since = current_time
+            self.prev_time = current_time
             if (current_time - self.started_at) >= self.max_wait_seconds:
                 return SettleDecision.READY
             return SettleDecision.WAIT
 
         cell_diffs = compute_board_cell_diffs(self.prev_small, curr_small)
+        prev_time = self.prev_time if self.prev_time is not None else current_time
         self.prev_small = curr_small
+        self.prev_time = current_time
         self.last_max_diff = float(np.max(cell_diffs))
+        self.last_p90_diff = float(np.percentile(cell_diffs, 90))
+        self.last_moving_cells = count_moving_cells(cell_diffs, self.motion_threshold)
 
         if (current_time - self.started_at) >= self.max_wait_seconds:
             return SettleDecision.READY
 
-        if is_combo_active:
+        if effective_combo:
             self.last_combo_at = current_time
             self.quiet_since = None
             self.quiet_frames = 0
@@ -222,7 +240,7 @@ class BoardSettleTracker:
 
         if is_board_stable(cell_diffs, self.motion_threshold):
             if self.quiet_since is None:
-                self.quiet_since = current_time
+                self.quiet_since = prev_time
             self.quiet_frames += 1
             if (
                 self.quiet_frames >= self.min_stable_frames

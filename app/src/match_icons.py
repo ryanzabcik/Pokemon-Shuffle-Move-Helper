@@ -649,19 +649,23 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         if initial_delay > 0.0 and stop_event.wait(initial_delay):
             return None, None, time.monotonic() - wait_start, 0
 
-    min_quiet = (
-        board_settle.MEOWTH_MIN_QUIET_SECONDS
-        if custom_utils.is_meowth_stage()
-        else board_settle.DEFAULT_MIN_QUIET_SECONDS
-    )
+    fast_swipe = custom_utils.is_fast_swipe()
+    if fast_swipe:
+        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
+    elif custom_utils.is_meowth_stage():
+        min_quiet = board_settle.MEOWTH_MIN_QUIET_SECONDS
+    else:
+        min_quiet = board_settle.DEFAULT_MIN_QUIET_SECONDS
     tracker = BoardSettleTracker(
         pre_swipe_board=current_run.last_swiped_board_crop,
         tapper_enabled=custom_utils.is_tapper_active(),
+        ignore_combo=fast_swipe,
         min_quiet_seconds=min_quiet,
         now=time.monotonic(),
     )
 
     while not stop_event.is_set():
+        poll_start = time.monotonic()
         img = adb_utils.get_new_screenshot(local_save=False)
         on_stage = adb_utils.has_icon_match(
             img,
@@ -680,9 +684,14 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         if not current_run.has_drops and custom_utils.is_check_drops_enabled():
             verify_drops_logic(img)
 
-        combo_active = verify_active_combo(img, source)
+        combo_active = False if fast_swipe else verify_active_combo(img, source)
         board_crop = adb_utils.crop_board(img)
         decision = tracker.update(board_crop, combo_active, time.monotonic())
+        log.debug(
+            f"Settle poll #{tracker.polls}: combo={combo_active}, "
+            f"moving={tracker.last_moving_cells}, max_diff={tracker.last_max_diff:.1f}, "
+            f"p90={tracker.last_p90_diff:.1f}, decision={decision.value}"
+        )
 
         if decision == SettleDecision.CHECK_TAPPER:
             tapped = try_mid_combo_tapper(img, icons_list, pokemon_list, has_barriers, source)
@@ -696,7 +705,10 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
             )
             return img, True, elapsed, tracker.polls
 
-        stop_event.wait(0.15)
+        poll_dt = time.monotonic() - poll_start
+        sleep_s = max(0.0, 0.25 - poll_dt)
+        if sleep_s > 0.0:
+            stop_event.wait(sleep_s)
 
     return None, None, time.monotonic() - wait_start, tracker.polls
 

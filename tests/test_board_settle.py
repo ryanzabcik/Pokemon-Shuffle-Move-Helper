@@ -34,7 +34,7 @@ class TestBoardSettleHelpers(unittest.TestCase):
 
         small_a = board_settle.downsample_board_for_diff(img_a)
         small_b = board_settle.downsample_board_for_diff(img_b)
-        self.assertEqual(small_a.shape, (board_settle.SETTLE_BOARD_SIZE, board_settle.SETTLE_BOARD_SIZE))
+        self.assertEqual(small_a.shape, (board_settle.SETTLE_BOARD_SIZE, board_settle.SETTLE_BOARD_SIZE, 3))
 
         diffs = board_settle.compute_board_cell_diffs(small_a, small_b)
         self.assertEqual(diffs.shape, (36,))
@@ -55,7 +55,7 @@ class TestBoardSettleHelpers(unittest.TestCase):
             board_settle.downsample_board_for_diff(img_b),
         )
         self.assertTrue(board_settle.is_board_stable(diffs))
-        self.assertEqual(float(np.max(diffs)), 0.0)
+        self.assertLess(float(np.max(diffs)), 3.0)
 
     def test_sparkle_noise_below_threshold_is_stable(self):
         img_a = make_board_img(100, size=192)
@@ -67,6 +67,36 @@ class TestBoardSettleHelpers(unittest.TestCase):
         )
         self.assertTrue(board_settle.is_board_stable(diffs))
         self.assertEqual(board_settle.count_moving_cells(diffs), 0)
+
+    def test_thin_coin_glint_and_small_edge_shift_are_stable(self):
+        img_a = make_board_img(80, size=192)
+        img_b = img_a.copy()
+        # Thin 2px bright diagonal glint across one 32x32 cell interior
+        cell_x0, cell_y0 = 32, 32
+        for k in range(4, 28):
+            img_b[cell_y0 + k, cell_x0 + k] = (255, 255, 255)
+            img_b[cell_y0 + k, cell_x0 + k + 1] = (255, 255, 255)
+
+        diffs = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(img_b),
+        )
+        self.assertTrue(board_settle.is_board_stable(diffs))
+
+    def test_equal_luminance_color_change_detected_as_motion(self):
+        # BGR (200, 100, 50) vs BGR (50, 100, 120) have nearly identical grayscale
+        # luminance (~94 vs ~97), but very different color (blue Pokemon -> brown rock).
+        img_a = make_board_img(80, size=192)
+        img_a[64:96, 64:96] = (200, 100, 50)
+        img_b = img_a.copy()
+        img_b[64:96, 64:96] = (50, 100, 120)
+
+        diffs = board_settle.compute_board_cell_diffs(
+            board_settle.downsample_board_for_diff(img_a),
+            board_settle.downsample_board_for_diff(img_b),
+        )
+        self.assertFalse(board_settle.is_board_stable(diffs))
+        self.assertEqual(board_settle.count_moving_cells(diffs), 1)
 
     def test_crops_are_identical(self):
         crop_a = np.full((30, 80, 3), 120, dtype=np.uint8)
@@ -96,11 +126,11 @@ class TestBoardSettleTracker(unittest.TestCase):
         self.assertEqual(tracker.update(f1, False, now=0.1), SettleDecision.WAIT)
         self.assertEqual(tracker.update(f2, False, now=0.3), SettleDecision.WAIT)
         self.assertEqual(tracker.update(f3, False, now=0.5), SettleDecision.WAIT)
-        # Quiet starts at 0.7 (1st stable comparison)
+        # Quiet pair starts at prev_time=0.5 -> at 0.7 only 0.2s quiet -> WAIT
         self.assertEqual(tracker.update(f3, False, now=0.7), SettleDecision.WAIT)
-        # 2nd stable comparison, but only 0.2s quiet -> still WAIT
+        # 2nd stable comparison, 0.4s quiet -> still WAIT
         self.assertEqual(tracker.update(f3, False, now=0.9), SettleDecision.WAIT)
-        # Quiet reached 0.8s >= 0.75s -> READY
+        # Quiet reached 1.0s >= 0.75s -> READY
         self.assertEqual(tracker.update(f3, False, now=1.5), SettleDecision.READY)
 
     def test_boss_disruption_resets_quiet_timer(self):
@@ -125,6 +155,27 @@ class TestBoardSettleTracker(unittest.TestCase):
         self.assertEqual(tracker.update(disrupted, False, now=0.9), SettleDecision.WAIT)
         self.assertEqual(tracker.update(disrupted, False, now=1.2), SettleDecision.WAIT)
         self.assertEqual(tracker.update(disrupted, False, now=1.7), SettleDecision.READY)
+
+    def test_ignore_combo_waits_for_motion_only(self):
+        pre = make_board_img(40)
+        falling_a = paint_cell(pre, 0, 0, 180)
+        falling_b = paint_cell(pre, 1, 0, 180)
+        landed = paint_cell(pre, 2, 0, 180)
+
+        tracker = BoardSettleTracker(
+            pre_swipe_board=pre,
+            ignore_combo=True,
+            min_quiet_seconds=board_settle.FAST_SWIPE_MIN_QUIET_SECONDS,
+            now=0.0,
+        )
+        # Even with is_combo_active=True, waits while tiles are falling
+        self.assertEqual(tracker.update(falling_a, True, now=0.1), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(falling_b, True, now=0.3), SettleDecision.WAIT)
+        self.assertEqual(tracker.update(landed, True, now=0.5), SettleDecision.WAIT)
+        # Quiet starts at prev_time=0.5 -> at 0.7 only 0.2s quiet -> WAIT
+        self.assertEqual(tracker.update(landed, True, now=0.7), SettleDecision.WAIT)
+        # At 0.9, quiet elapsed = 0.4s >= 0.35s -> READY even with combo badge True
+        self.assertEqual(tracker.update(landed, True, now=0.9), SettleDecision.READY)
 
     def test_rejected_swipe_fast_exit(self):
         pre = make_board_img(75)
@@ -282,6 +333,92 @@ class TestOcrAndVectorizedMatching(unittest.TestCase):
         matches = match_icons.match_cells_vectorized(cells, icons_list, has_barriers=False)
         self.assertEqual(len(matches), 36)
         self.assertAlmostEqual(matches[0].cosine_similarity, 1.0, places=4)
+
+
+class TestAdbMultiDisplayCapture(unittest.TestCase):
+    def _load_adb_commands_with_mock_shell(self):
+        import importlib
+        import struct
+        import types
+
+        # Load real adb_commands without triggering a slow server restart
+        fake_adbutils = types.ModuleType("adbutils")
+        fake_adbutils.AdbDevice = object
+
+        class _DummyClient:
+            def __init__(self, *a, **kw):
+                pass
+            def server_kill(self):
+                pass
+            def device_list(self):
+                return []
+            def device(self):
+                raise RuntimeError("no device")
+
+        fake_adbutils.AdbClient = _DummyClient
+        prev = sys.modules.get("adbutils")
+        sys.modules["adbutils"] = fake_adbutils
+        try:
+            if "src.match_icons" not in sys.modules:
+                # Follow app/main.py's import order (match_icons -> custom_utils -> adb_utils -> adb_commands)
+                with mock.patch("time.sleep"):
+                    importlib.import_module("src.match_icons")
+            sys.modules.pop("src.adb_commands", None)
+            with mock.patch("time.sleep"):
+                adb_commands = importlib.import_module("src.adb_commands")
+        finally:
+            if prev is not None:
+                sys.modules["adbutils"] = prev
+            else:
+                sys.modules.pop("adbutils", None)
+        return adb_commands, struct
+
+    def test_raw_screencap_headers_and_display_id(self):
+        from types import SimpleNamespace
+        adb_commands, struct = self._load_adb_commands_with_mock_shell()
+
+        w, h = 8, 6
+        rgba = np.zeros((h, w, 4), dtype=np.uint8)
+        rgba[..., 0] = 200  # R
+        rgba[..., 1] = 100  # G
+        rgba[..., 2] = 50   # B
+        rgba[..., 3] = 255  # A
+        calls = []
+
+        for header_len in (12, 16):
+            header = struct.pack("<III", w, h, 1) + (b"\x00" * (header_len - 12))
+            payload = header + rgba.tobytes()
+
+            def fake_shell(cmd, encoding=None, _p=payload):
+                calls.append((cmd, encoding))
+                return _p
+
+            with mock.patch.object(adb_commands.current_run, "adb_device", SimpleNamespace(shell=fake_shell)):
+                img = adb_commands._capture_raw_screencap_bgr("4619827259835644672")
+            self.assertIsNotNone(img)
+            self.assertEqual(img.shape, (h, w, 3))
+            # RGBA (200, 100, 50) -> BGR (50, 100, 200)
+            self.assertEqual(tuple(int(v) for v in img[0, 0]), (50, 100, 200))
+            self.assertEqual(calls[-1], (["screencap", "-d", "4619827259835644672"], None))
+
+    def test_png_screencap_with_display_id(self):
+        from types import SimpleNamespace
+        adb_commands, _ = self._load_adb_commands_with_mock_shell()
+
+        expected = np.full((6, 8, 3), (30, 90, 150), dtype=np.uint8)
+        ok, buf = cv2.imencode(".png", expected)
+        self.assertTrue(ok)
+        calls = []
+
+        def fake_shell(cmd, encoding=None):
+            calls.append((cmd, encoding))
+            return buf.tobytes()
+
+        with mock.patch.object(adb_commands.current_run, "adb_device", SimpleNamespace(shell=fake_shell)):
+            img = adb_commands._capture_png_screencap_bgr("12345")
+        self.assertIsNotNone(img)
+        self.assertTrue(np.array_equal(img, expected))
+        self.assertEqual(calls[-1], (["screencap", "-p", "-d", "12345"], None))
 
 
 if __name__ == "__main__":

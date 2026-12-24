@@ -912,7 +912,6 @@ class ImageSelectorApp():
 
                 needs_settle = (
                     not custom_utils.is_timed_stage()
-                    and not custom_utils.is_fast_swipe()
                     and (current_run.last_swipe_timer is not None or current_run.is_combo_active)
                 )
                 if needs_settle:
@@ -953,8 +952,6 @@ class ImageSelectorApp():
                 delay = 0.05
             elif on_stage is False or (not match_result and current_run.id is None):
                 delay = 0.25
-            elif custom_utils.is_fast_swipe() and current_run.last_execution_swiped:
-                delay = 0.5
             elif current_run.last_execution_swiped and bool(match_result):
                 delay = 0.0
             else:
