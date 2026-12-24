@@ -386,7 +386,7 @@ def is_swipe_enabled(source, board_settled=False):
     return False
 
 def verify_active_combo(current_screen_image, source):
-    return adb_utils.has_icon_match(current_screen_image, constants.COMBO_IMAGE, source, "Combo", extra_timeout=0, click=False, min_point=30)
+    return adb_utils.has_icon_match(current_screen_image, constants.COMBO_IMAGE, source, "Combo", extra_timeout=0, click=False, min_point=15)
 
 def execute_tapper(current_board: Board, source):
     if current_board.has_mega:
@@ -643,19 +643,23 @@ def try_mid_combo_tapper(current_screen_image, icons_list, pokemon_list: list[Po
 def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
     """Phase 1: lightweight polling gate until combo and disruption animations finish."""
     wait_start = time.monotonic()
+    fast_swipe = custom_utils.is_fast_swipe()
+    if fast_swipe:
+        target_initial = board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS
+        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
+    elif custom_utils.is_meowth_stage():
+        target_initial = board_settle.MEOWTH_INITIAL_DELAY_SECONDS
+        min_quiet = board_settle.MEOWTH_MIN_QUIET_SECONDS
+    else:
+        target_initial = board_settle.DEFAULT_INITIAL_DELAY_SECONDS
+        min_quiet = board_settle.DEFAULT_MIN_QUIET_SECONDS
+
     if current_run.last_swipe_timer is not None:
         since_swipe = custom_utils.time_difference_in_seconds(current_run.last_swipe_timer)
-        initial_delay = max(0.0, 0.4 - since_swipe)
+        initial_delay = max(0.0, target_initial - since_swipe)
         if initial_delay > 0.0 and stop_event.wait(initial_delay):
             return None, None, time.monotonic() - wait_start, 0
 
-    fast_swipe = custom_utils.is_fast_swipe()
-    if fast_swipe:
-        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
-    elif custom_utils.is_meowth_stage():
-        min_quiet = board_settle.MEOWTH_MIN_QUIET_SECONDS
-    else:
-        min_quiet = board_settle.DEFAULT_MIN_QUIET_SECONDS
     tracker = BoardSettleTracker(
         pre_swipe_board=current_run.last_swiped_board_crop,
         tapper_enabled=custom_utils.is_tapper_active(),
@@ -665,7 +669,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
     )
 
     while not stop_event.is_set():
-        poll_start = time.monotonic()
+        cap_start = time.monotonic()
         img = adb_utils.get_new_screenshot(local_save=False)
         on_stage = adb_utils.has_icon_match(
             img,
@@ -686,9 +690,9 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
 
         combo_active = False if fast_swipe else verify_active_combo(img, source)
         board_crop = adb_utils.crop_board(img)
-        decision = tracker.update(board_crop, combo_active, time.monotonic())
+        decision = tracker.update(board_crop, combo_active, cap_start)
         log.debug(
-            f"Settle poll #{tracker.polls}: combo={combo_active}, "
+            f"Settle poll #{tracker.polls}: combo={combo_active}, fast_swipe={fast_swipe}, "
             f"moving={tracker.last_moving_cells}, max_diff={tracker.last_max_diff:.1f}, "
             f"p90={tracker.last_p90_diff:.1f}, decision={decision.value}"
         )
@@ -705,7 +709,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
             )
             return img, True, elapsed, tracker.polls
 
-        poll_dt = time.monotonic() - poll_start
+        poll_dt = time.monotonic() - cap_start
         sleep_s = max(0.0, 0.25 - poll_dt)
         if sleep_s > 0.0:
             stop_event.wait(sleep_s)

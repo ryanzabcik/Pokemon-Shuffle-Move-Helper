@@ -20,13 +20,18 @@ NUM_COLS = 6
 CELL_MOTION_THRESHOLD = 12.0
 PRE_SWIPE_CHANGE_THRESHOLD = 12.0
 
+DEFAULT_INITIAL_DELAY_SECONDS = 1.4
+MEOWTH_INITIAL_DELAY_SECONDS = 1.8
+FAST_SWIPE_INITIAL_DELAY_SECONDS = 0.7
+
 DEFAULT_MIN_QUIET_SECONDS = 0.75
 MEOWTH_MIN_QUIET_SECONDS = 1.2
 FAST_SWIPE_MIN_QUIET_SECONDS = 0.35
 DEFAULT_MIN_STABLE_FRAMES = 1
 DEFAULT_NO_CHANGE_TIMEOUT = 1.2
-DEFAULT_MAX_WAIT_SECONDS = 12.0
-DEFAULT_MAX_POST_COMBO_WAIT_SECONDS = 3.5
+DEFAULT_MAX_WAIT_SECONDS = 16.0
+DEFAULT_MAX_POST_COMBO_WAIT_SECONDS = 7.0
+POST_COMBO_MINOR_FLICKER_MAX_CELLS = 2
 
 TAPPER_MAX_MOVING_CELLS = 6
 TAPPER_STABLE_FRAMES = 2
@@ -228,7 +233,11 @@ class BoardSettleTracker:
         ref_time = (
             self.last_combo_at if self.last_combo_at is not None else self.started_at
         )
-        if (current_time - ref_time) >= self.max_post_combo_wait_seconds:
+        if (
+            self.polls >= 3
+            and self.last_moving_cells <= POST_COMBO_MINOR_FLICKER_MAX_CELLS
+            and (current_time - ref_time) >= self.max_post_combo_wait_seconds
+        ):
             return SettleDecision.READY
 
         if (

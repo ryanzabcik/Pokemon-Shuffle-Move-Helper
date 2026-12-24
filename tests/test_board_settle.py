@@ -221,6 +221,8 @@ class TestBoardSettleTracker(unittest.TestCase):
         pre = make_board_img(40)
         alt_a = make_board_img(20)
         alt_b = make_board_img(220)
+        flicker_a = paint_cell(pre, 0, 0, 20)
+        flicker_b = paint_cell(pre, 0, 0, 220)
 
         # Max wait cap during endless combo
         t_combo = BoardSettleTracker(pre_swipe_board=pre, max_wait_seconds=3.0, now=0.0)
@@ -228,17 +230,32 @@ class TestBoardSettleTracker(unittest.TestCase):
         self.assertEqual(t_combo.update(alt_b, True, now=2.5), SettleDecision.WAIT)
         self.assertEqual(t_combo.update(alt_a, True, now=3.1), SettleDecision.READY)
 
-        # Post-combo safety cap when board keeps shimmering without combo badge
+        # Regression: heavy whole-board motion (moving=36) on Poll #2 MUST NOT
+        # prematurely trigger max_post_combo_wait_seconds.
+        t_heavy = BoardSettleTracker(
+            pre_swipe_board=pre,
+            max_wait_seconds=16.0,
+            max_post_combo_wait_seconds=3.5,
+            now=0.0,
+        )
+        self.assertEqual(t_heavy.update(alt_a, False, now=1.8), SettleDecision.WAIT)
+        self.assertEqual(t_heavy.update(alt_b, False, now=4.5), SettleDecision.WAIT)
+        self.assertEqual(t_heavy.last_moving_cells, 36)
+        # Even on Poll #3 with heavy motion, waits until max_wait_seconds
+        self.assertEqual(t_heavy.update(alt_a, False, now=7.0), SettleDecision.WAIT)
+        self.assertEqual(t_heavy.update(alt_b, False, now=16.1), SettleDecision.READY)
+
+        # Minor 1-2 cell idle flicker after combo DOES trigger post-combo cap when polls >= 3
         t_post = BoardSettleTracker(
             pre_swipe_board=pre,
-            max_wait_seconds=15.0,
+            max_wait_seconds=16.0,
             max_post_combo_wait_seconds=2.0,
             now=0.0,
         )
-        t_post.update(alt_a, True, now=1.0)
-        t_post.update(alt_b, True, now=2.0)  # last_combo_at = 2.0
-        self.assertEqual(t_post.update(alt_a, False, now=3.5), SettleDecision.WAIT)
-        self.assertEqual(t_post.update(alt_b, False, now=4.1), SettleDecision.READY)
+        t_post.update(flicker_a, True, now=1.0)
+        t_post.update(flicker_b, True, now=2.0)  # last_combo_at = 2.0
+        self.assertEqual(t_post.update(flicker_a, False, now=3.5), SettleDecision.WAIT)
+        self.assertEqual(t_post.update(flicker_b, False, now=4.1), SettleDecision.READY)
 
 
 class TestOcrAndVectorizedMatching(unittest.TestCase):
@@ -419,6 +436,37 @@ class TestAdbMultiDisplayCapture(unittest.TestCase):
         self.assertIsNotNone(img)
         self.assertTrue(np.array_equal(img, expected))
         self.assertEqual(calls[-1], (["screencap", "-p", "-d", "12345"], None))
+
+    def test_discover_png_display_skips_black_and_never_uses_raw(self):
+        from types import SimpleNamespace
+        adb_commands, _ = self._load_adb_commands_with_mock_shell()
+
+        black = np.zeros((6, 8, 3), dtype=np.uint8)
+        bright = np.full((6, 8, 3), (40, 80, 120), dtype=np.uint8)
+        _, black_png = cv2.imencode(".png", black)
+        _, bright_png = cv2.imencode(".png", bright)
+        calls = []
+
+        def fake_shell(cmd, encoding=None):
+            calls.append(cmd)
+            if isinstance(cmd, str) and "SurfaceFlinger" in cmd:
+                return "Display 1111 (HWC display 0)\nDisplay 2222 (HWC display 1)\n"
+            if cmd == ["screencap", "-p"]:
+                return black_png.tobytes()
+            if cmd == ["screencap", "-p", "-d", "1111"]:
+                return black_png.tobytes()
+            if cmd == ["screencap", "-p", "-d", "2222"]:
+                return bright_png.tobytes()
+            raise AssertionError(f"Unexpected shell command: {cmd!r}")
+
+        with mock.patch.object(adb_commands.current_run, "adb_device", SimpleNamespace(shell=fake_shell)):
+            img = adb_commands._discover_png_display_cv2()
+        self.assertIsNotNone(img)
+        self.assertTrue(np.array_equal(img, bright))
+        self.assertEqual(adb_commands._active_real_display_id, "2222")
+        self.assertEqual(adb_commands._active_display_id, 1)
+        self.assertIs(adb_commands._use_raw_screencap, False)
+        self.assertNotIn(["screencap"], calls)
 
 
 if __name__ == "__main__":

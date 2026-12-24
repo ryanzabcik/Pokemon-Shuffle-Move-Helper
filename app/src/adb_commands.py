@@ -215,45 +215,32 @@ def _capture_png_screencap_bgr(real_display_id=None):
     return bgr
 
 
-def _discover_and_probe_capture_cv2():
-    """Find the active non-black display, benchmark raw vs PNG once, and return the frame."""
+def _discover_png_display_cv2():
+    """Find the active non-black display via direct PNG `screencap -p` and cache it."""
     global _active_display_id, _active_real_display_id, _input_display_id, _use_raw_screencap
 
     found_rid = None
     found_idx = None
-    raw_img = None
-    raw_dt = float("inf")
     png_img = None
     png_dt = float("inf")
 
     try:
         t0 = time.perf_counter()
-        raw_img = _capture_raw_screencap_bgr(None)
-        if raw_img is not None:
-            raw_dt = time.perf_counter() - t0
+        cand = _capture_png_screencap_bgr(None)
+        if cand is not None:
+            png_img = cand
+            png_dt = time.perf_counter() - t0
     except Exception as ex:
-        log.debug(f"Raw screencap on default display failed: {ex}")
-        raw_img = None
+        log.debug(f"PNG screencap on default display failed: {ex}")
 
-    if raw_img is None:
+    if png_img is None:
         real_ids = _get_real_display_ids()
         for idx, rid in enumerate(real_ids):
             try:
                 t0 = time.perf_counter()
-                cand_raw = _capture_raw_screencap_bgr(rid)
-                if cand_raw is not None:
-                    raw_img = cand_raw
-                    raw_dt = time.perf_counter() - t0
-                    found_rid = rid
-                    found_idx = idx
-                    break
-            except Exception as ex:
-                log.debug(f"Raw screencap on display {rid} failed: {ex}")
-            try:
-                t0 = time.perf_counter()
-                cand_png = _capture_png_screencap_bgr(rid)
-                if cand_png is not None:
-                    png_img = cand_png
+                cand = _capture_png_screencap_bgr(rid)
+                if cand is not None:
+                    png_img = cand
                     png_dt = time.perf_counter() - t0
                     found_rid = rid
                     found_idx = idx
@@ -261,70 +248,25 @@ def _discover_and_probe_capture_cv2():
             except Exception as ex:
                 log.debug(f"PNG screencap on display {rid} failed: {ex}")
 
-    if raw_img is None and png_img is None:
-        return None
-
-    # Benchmark the opposite format once on the discovered active display.
     if png_img is None:
-        try:
-            t0 = time.perf_counter()
-            cand_png = _capture_png_screencap_bgr(found_rid)
-            if cand_png is not None:
-                png_img = cand_png
-                png_dt = time.perf_counter() - t0
-        except Exception as ex:
-            log.debug(f"PNG screencap probe failed (display={found_rid}): {ex}")
-    elif raw_img is None:
-        try:
-            t0 = time.perf_counter()
-            cand_raw = _capture_raw_screencap_bgr(found_rid)
-            if cand_raw is not None:
-                raw_img = cand_raw
-                raw_dt = time.perf_counter() - t0
-        except Exception as ex:
-            log.debug(f"Raw screencap probe failed (display={found_rid}): {ex}")
+        return None
 
     if found_idx != _active_display_id:
         _input_display_id = None
     _active_real_display_id = found_rid
     _active_display_id = found_idx
-
-    if raw_img is not None and raw_dt < png_dt:
-        _use_raw_screencap = True
-        log.info(
-            f"ADB capture mode: raw (display={found_rid}, raw={raw_dt*1000:.0f}ms, png={png_dt*1000:.0f}ms)"
-        )
-        return raw_img
-    if png_img is not None:
-        _use_raw_screencap = False
-        log.info(
-            f"ADB capture mode: PNG (display={found_rid}, raw={raw_dt*1000:.0f}ms, png={png_dt*1000:.0f}ms)"
-        )
-        return png_img
-    _use_raw_screencap = True
-    log.info(f"ADB capture mode: raw (display={found_rid}, raw={raw_dt*1000:.0f}ms, png=unavailable)")
-    return raw_img
+    _use_raw_screencap = False
+    label = "default" if found_rid is None else found_rid
+    log.info(f"ADB capture mode: PNG (display={label}, {png_dt*1000:.0f}ms)")
+    return png_img
 
 
 def adb_run_screenshot_cv2(skip_on_error=False):
-    """Capture screen and return a BGR OpenCV ndarray using cached display and faster format."""
+    """Capture screen and return a BGR OpenCV ndarray using cached display and PNG mode."""
     global _active_real_display_id, _use_raw_screencap
     try:
         if _use_raw_screencap is None:
-            probed = _discover_and_probe_capture_cv2()
-            if probed is not None:
-                return probed
-        elif _use_raw_screencap:
-            try:
-                bgr = _capture_raw_screencap_bgr(_active_real_display_id)
-                if bgr is not None:
-                    return bgr
-                log.warning("Raw screencap returned invalid/black frame; re-probing display")
-            except Exception as ex:
-                log.warning(f"Raw screencap failed; re-probing display: {ex}")
-            _use_raw_screencap = None
-            _active_real_display_id = None
-            probed = _discover_and_probe_capture_cv2()
+            probed = _discover_png_display_cv2()
             if probed is not None:
                 return probed
         else:
@@ -337,7 +279,7 @@ def adb_run_screenshot_cv2(skip_on_error=False):
                 log.warning(f"PNG screencap failed; re-probing display: {ex}")
             _use_raw_screencap = None
             _active_real_display_id = None
-            probed = _discover_and_probe_capture_cv2()
+            probed = _discover_png_display_cv2()
             if probed is not None:
                 return probed
 
