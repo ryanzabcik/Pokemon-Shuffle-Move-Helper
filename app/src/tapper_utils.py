@@ -116,6 +116,7 @@ def find_taps_to_make_extra_matches(final_sequence, shape="cross", num_points=2)
     for num_point in range(num_points):
         new_points, new_best_score = find_best_points(matrix, shape=shape, num_points=num_point+1)
         if new_best_score > best_score:
+            best_score = new_best_score
             best_points = new_points
 
     marked_matrix_pair_cross = erase_shape(matrix, best_points, shape)

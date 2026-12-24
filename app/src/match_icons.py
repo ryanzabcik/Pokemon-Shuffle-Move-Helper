@@ -316,13 +316,13 @@ def execute_tapper(current_board: Board, source):
         results_idx = []
         if len(tapper_dict["Barrier"]) > 0 or len(list_of_tuples) > 2:
             results_idx = tapper_utils.find_taps_to_clear_more_disruptions(final_sequence, shape, num_points)
-            logic = "make extra matches"
+            logic = "clear more disruptions"
         else:
             results_idx = tapper_utils.find_taps_to_make_extra_matches(final_sequence, shape, num_points)
-            logic = "clear more disruptions"
+            logic = "make extra matches"
             if len(results_idx) == 0:
                 results_idx = tapper_utils.find_taps_to_clear_more_disruptions(final_sequence, shape, num_points)
-                logic = "make extra matches because no good play was found"
+                logic = "clear more disruptions because no good play was found"
         for index in results_idx:
             if custom_utils.is_adb_move_enabled() and not source == "manual":
                 x, y = adb_utils.click_on_board_index(index, source)
