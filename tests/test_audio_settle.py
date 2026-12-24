@@ -282,5 +282,82 @@ class TestWaitForBoardReadyAudio(unittest.TestCase):
         self.assertIsNone(res)
 
 
+class TestThreadSafeShutdownAndLogging(unittest.TestCase):
+    def test_audio_monitor_stop_interrupts_reader_loop_quickly(self):
+        import socket
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        server.listen(1)
+
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client.connect(("127.0.0.1", port))
+        peer, _ = server.accept()
+        server.close()
+
+        client.settimeout(0.5)
+        monitor = audio_capture.ScrcpyAudioMonitor(lambda: None)
+        monitor._sock = client
+        monitor._running = True
+        monitor._stop_event.clear()
+        monitor._thread = threading.Thread(
+            target=monitor._reader_loop,
+            args=(client,),
+            daemon=True,
+        )
+        monitor._thread.start()
+        time.sleep(0.05)
+
+        t0 = time.monotonic()
+        monitor.stop()
+        elapsed = time.monotonic() - t0
+        peer.close()
+
+        self.assertFalse(monitor.is_running)
+        self.assertLess(elapsed, 0.5)
+
+    def test_log_handler_marshals_to_ui_thread_and_coalesces(self):
+        import logging
+        from src import log_utils
+
+        scheduled = []
+        direct_widget_calls = []
+
+        class _FakeWidget:
+            def after(self, delay_ms, fn):
+                scheduled.append((delay_ms, fn))
+            def delete(self, *args):
+                direct_widget_calls.append(("delete", threading.get_ident()))
+            def insert(self, *args):
+                direct_widget_calls.append(("insert", threading.get_ident()))
+            def see(self, *args):
+                direct_widget_calls.append(("see", threading.get_ident()))
+
+        handler = log_utils.LogHandler(_FakeWidget(), max_lines=10)
+        bg_ident = [None]
+
+        def _emit_from_bg():
+            bg_ident[0] = threading.get_ident()
+            for i in range(5):
+                rec = logging.LogRecord("t", logging.INFO, "f.py", 1, f"msg {i}", (), None)
+                handler.emit(rec)
+
+        t = threading.Thread(target=_emit_from_bg)
+        t.start()
+        t.join(timeout=2.0)
+
+        # Must NOT touch Tk widget from background thread; coalesced into 1 after(0, ...)
+        self.assertEqual(direct_widget_calls, [])
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], 0)
+
+        # Running scheduled callback on main thread updates widget once
+        scheduled[0][1]()
+        self.assertEqual(len(direct_widget_calls), 3)
+        self.assertTrue(all(tid != bg_ident[0] for _, tid in direct_widget_calls))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,8 +160,11 @@ class ScrcpyAudioMonitor:
         with self._lock:
             if self.is_running:
                 return True
-            self._cleanup_locked()
+            resources = self._detach_resources_locked()
+        self._release_resources(resources)
 
+        with self._lock:
+            self._stop_event.clear()
             device = self._device_provider()
             if device is None:
                 self._log_warning("Audio monitor: no ADB device connected")
@@ -192,7 +195,8 @@ class ScrcpyAudioMonitor:
                     self._log_shell_output(shell_conn)
                     self._safe_close(shell_conn)
                     self._remove_forward(device, local_port, scid)
-                    self._log_warning("Audio monitor: timed out waiting for scrcpy-server handshake")
+                    if not self._stop_event.is_set():
+                        self._log_warning("Audio monitor: timed out waiting for scrcpy-server handshake")
                     return False
 
                 # Verify the device actually streams PCM bytes before marking running.
@@ -207,9 +211,10 @@ class ScrcpyAudioMonitor:
                     self._remove_forward(device, local_port, scid)
                     return False
 
-                if not first_chunk:
-                    self._log_warning("Audio monitor: scrcpy-server closed stream immediately")
-                    self._log_shell_output(shell_conn)
+                if not first_chunk or self._stop_event.is_set():
+                    if not first_chunk:
+                        self._log_warning("Audio monitor: scrcpy-server closed stream immediately")
+                        self._log_shell_output(shell_conn)
                     self._safe_close(sock)
                     self._safe_close(shell_conn)
                     self._remove_forward(device, local_port, scid)
@@ -224,7 +229,6 @@ class ScrcpyAudioMonitor:
                 self._local_port = local_port
                 self._shell_conn = shell_conn
                 self._sock = sock
-                self._stop_event.clear()
                 self._running = True
                 self._thread = threading.Thread(
                     target=self._reader_loop,
@@ -238,13 +242,14 @@ class ScrcpyAudioMonitor:
                 return True
             except Exception as ex:
                 self._log_warning(f"Audio monitor failed to start: {ex}")
-                self._cleanup_locked()
-                return False
+                resources = self._detach_resources_locked()
+        self._release_resources(resources)
+        return False
 
     def _connect_with_retry(self, local_port: int, timeout: float) -> Optional[socket.socket]:
         """Retry connect + 1-byte dummy handshake until scrcpy-server finishes binding."""
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._stop_event.is_set():
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(0.5)
             try:
@@ -255,7 +260,8 @@ class ScrcpyAudioMonitor:
                 self._safe_close(sock)
             except OSError:
                 self._safe_close(sock)
-            time.sleep(0.1)
+            if self._stop_event.wait(0.1):
+                break
         return None
 
     def _log_shell_output(self, shell_conn) -> None:
@@ -295,26 +301,34 @@ class ScrcpyAudioMonitor:
             self._log_debug("Audio monitor reader loop exited")
 
     def stop(self) -> None:
-        with self._lock:
-            self._cleanup_locked()
-
-    def _cleanup_locked(self) -> None:
+        # Signal stop BEFORE taking _lock so in-progress connect/recv unblocks immediately.
         self._stop_event.set()
         self._running = False
-        sock = self._sock
-        shell_conn = self._shell_conn
-        thread = self._thread
-        device = self._device
-        local_port = self._local_port
-        scid = self._scid
+        with self._lock:
+            resources = self._detach_resources_locked()
+        self._release_resources(resources)
 
+    def _detach_resources_locked(self):
+        self._stop_event.set()
+        self._running = False
+        resources = (
+            self._sock,
+            self._shell_conn,
+            self._thread,
+            self._device,
+            self._local_port,
+            self._scid,
+        )
         self._sock = None
         self._shell_conn = None
         self._thread = None
         self._device = None
         self._local_port = None
         self._scid = None
+        return resources
 
+    def _release_resources(self, resources) -> None:
+        sock, shell_conn, thread, device, local_port, scid = resources
         self._safe_close(sock)
         self._safe_close(shell_conn)
         if thread is not None and thread is not threading.current_thread():
@@ -325,6 +339,11 @@ class ScrcpyAudioMonitor:
     @staticmethod
     def _safe_close(obj) -> None:
         if obj is not None:
+            if isinstance(obj, socket.socket):
+                try:
+                    obj.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
             try:
                 obj.close()
             except Exception:

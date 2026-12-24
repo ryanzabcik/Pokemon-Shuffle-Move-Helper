@@ -995,7 +995,7 @@ class ImageSelectorApp():
             if not self.frame3_1_top_1_1_var_control_loop.get():
                 self._loop_generation += 1
                 self._loop_stop_event.set()
-                match_icons.stop_audio_monitor()
+                threading.Thread(target=match_icons.stop_audio_monitor, daemon=True).start()
                 current_run.thread_sleep_timer = 0
                 log.info("Loop Mode Off")
                 current_run.is_loop_active = False

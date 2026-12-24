@@ -7,6 +7,7 @@ import tkinter as tk
 import logging
 from collections import deque
 from pathlib import Path
+import threading
 
 class LogHandler(logging.Handler):
     def __init__(self, widget, max_lines=50):
@@ -14,17 +15,35 @@ class LogHandler(logging.Handler):
         self.widget = widget
         self.max_lines = max_lines
         self.log_lines = deque(maxlen=max_lines) #type: ignore
+        self._lock = threading.Lock()
+        self._update_scheduled = False
         self.setFormatter(logging.Formatter(f'%(asctime)s.%(msecs)03d %(levelname)s - %(filename)s_%(lineno)d - %(message)s', "%Y-%m-%d %H:%M:%S"))
 
     def emit(self, record):
         msg = self.format(record)
-        self.log_lines.append(msg)  # Append the message to the end
-        self.update_widget()  # Pass only the new message
+        should_schedule = False
+        with self._lock:
+            self.log_lines.append(msg)
+            if not self._update_scheduled:
+                self._update_scheduled = True
+                should_schedule = True
+        if should_schedule:
+            try:
+                self.widget.after(0, self.update_widget)
+            except Exception:
+                with self._lock:
+                    self._update_scheduled = False
 
     def update_widget(self):
-        self.widget.delete("1.0", tk.END)  # Clear the widget
-        self.widget.insert(tk.END, '\n'.join(self.log_lines) + '\n')  # Insert the last `max_lines` lines
-        self.widget.see(tk.END)  # Ensure the latest message is visible
+        with self._lock:
+            self._update_scheduled = False
+            text = '\n'.join(self.log_lines) + '\n'
+        try:
+            self.widget.delete("1.0", tk.END)
+            self.widget.insert(tk.END, text)
+            self.widget.see(tk.END)
+        except Exception:
+            pass
 
 
 log = logging.getLogger("custom")
