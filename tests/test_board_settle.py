@@ -261,6 +261,28 @@ class TestOcrAndVectorizedMatching(unittest.TestCase):
             self.assertEqual(vm.name, best_ref.name)
             self.assertAlmostEqual(vm.cosine_similarity, best_ref.cosine_similarity, places=4)
 
+    def test_sliced_board_cells_are_accepted_by_mediapipe(self):
+        from types import SimpleNamespace
+        from src.embed import loaded_embedder
+        from src import custom_utils, match_icons
+
+        rng = np.random.default_rng(7)
+        board = rng.integers(0, 255, (768, 768, 3), dtype=np.uint8)
+        cells = custom_utils.make_cell_list_from_img(board, cell_size=128)
+        self.assertEqual(len(cells), 36)
+        self.assertTrue(all(c.flags["C_CONTIGUOUS"] for c in cells))
+
+        ref_img = cells[0].copy()
+        embed = loaded_embedder.create_embed_from_np(ref_img)
+        vec = np.asarray(embed.embedding, dtype=np.float32)
+        vec = vec / (np.linalg.norm(vec) + 1e-12)
+        icons_list = [SimpleNamespace(name="Icon_0", images_list=[SimpleNamespace(image=ref_img, embed=embed, embed_vec=vec)])]
+
+        match_icons._icon_matrix_cache.clear()
+        matches = match_icons.match_cells_vectorized(cells, icons_list, has_barriers=False)
+        self.assertEqual(len(matches), 36)
+        self.assertAlmostEqual(matches[0].cosine_similarity, 1.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

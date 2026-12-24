@@ -195,7 +195,7 @@ def make_cell_list_from_img(img, cell_size=None):
         smaller_images = []
         for y in range(0, target_size, cell_size):
             for x in range(0, target_size, cell_size):
-                smaller_images.append(img[y:y+cell_size, x:x+cell_size])
+                smaller_images.append(np.ascontiguousarray(img[y:y+cell_size, x:x+cell_size]))
         return smaller_images
 
     new_height = height - (height % 6)

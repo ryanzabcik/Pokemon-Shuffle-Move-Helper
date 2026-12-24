@@ -1,4 +1,5 @@
 import mediapipe as mp
+import numpy as np
 from pathlib import Path
 
 BaseOptions = mp.tasks.BaseOptions
@@ -20,6 +21,7 @@ class Embedder():
         self.embedder = ImageEmbedder.create_from_options(options)
     
     def create_embed_from_np(self, numpy_image):
+        numpy_image = np.ascontiguousarray(numpy_image)
         return self.embedder.embed(mp.Image(image_format=mp.ImageFormat.SRGB, data=numpy_image)).embeddings[0]
     
     def create_embed_from_path(self, image_path):
