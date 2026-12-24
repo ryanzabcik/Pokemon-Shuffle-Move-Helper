@@ -1,9 +1,9 @@
 # Shuffle-Move & Shuffle-Move-Helper Enhancement Plan
 
 > [!IMPORTANT]
-> **Status:** Planning & feasibility analysis only — no code changes have been made yet. This plan covers both sibling repositories:
-> - `d:\Git\Shuffle-Move` (Java 8 / Maven / Swing)
-> - `d:\Git\Shuffle-Move-Helper` (Python 3.11 / CustomTkinter / OpenCV / MediaPipe / ADB / Tesseract)
+> **Status:** **Part 1 (Phases 1 & 2 — Metal Block Countdown Tracking) and Helper performance/settle optimizations are implemented.** Phases 3 & 4 (Persistent User Assets, Barrier Fallback/Purity Auto-Save, Stage Disruption Hint Table, Special Stage Resolver, and Hybrid Auto-Team Correction) remain planned/pending.
+> - `d:\Git\Shuffle-Move` (Java 8 / Maven / Swing) — Phase 1 completed
+> - `d:\Git\Shuffle-Move-Helper` (Python 3.11 / CustomTkinter / OpenCV / MediaPipe / ADB / Tesseract) — Phase 2 & execution optimizations completed; Phases 3 & 4 pending
 
 ---
 
@@ -14,6 +14,23 @@
 3. **Hard Guard for Manual / EX Assist Mode (`adb_move == False`):** Disable automatic team correction completely whenever `adb_move` is OFF (e.g., EX stages or manual play where Helper is only used for Shuffle-Move suggestions).
 4. **Barrier Detection, Purity-Gated Auto-Save, & Build Persistence:** Prevent missing `assets/icons_barrier/` images from causing infinite loops; auto-save newly captured barrier icons **only when pure** (no barrier "shine" sweep and no Pokémon idle dilation/rotation), otherwise notify the user to add manually; and persist user/auto-captured icons outside the unzipped `build.ps1` bundle so rebuilds never wipe them.
 5. **Special Stage Detection Feasibility:** Evaluate how reliably Special Stages can be identified on screen and mapped to disruption hints, and define a phased design.
+
+---
+
+## Completed Progress & Recent Optimizations
+
+### Part 1: Metal Block Countdown Tracking (Phases 1 & 2 — Completed)
+- **`Shuffle-Move` (`beb7b0a`):** Added `doSelectedMoveQuiet()`, `loadAllForSocket()` (fixing the unchanged-board `loadNewBoard` hang), `serializeBoard()`, socket commands `applyMove`, `getBoard`, and `getAllResults` in [ShuffleController.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleController.java) and [ShuffleModel.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleModel.java), plus JUnit coverage in [MetalCountdownSocketTest.java](file:///d:/Git/Shuffle-Move/src/test/java/shuffle/test/fwk/MetalCountdownSocketTest.java).
+- **`Shuffle-Move-Helper` (`5a54a55`, `ff9d90a`):** Added stdlib-only [metal_tracker.py](file:///d:/Git/Shuffle-Move-Helper/app/src/metal_tracker.py) with column-wise bottom-to-top DP reconciliation, move confirmation, manual-edit preservation, manual execution / F2 hotkey / loop-pause state retention (`keep_metal=True`), cold-start live-board adoption, new-stage reset detection, and unreadable-moves fallback; integrated into [socket_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/socket_utils.py), [execution_variables.py](file:///d:/Git/Shuffle-Move-Helper/app/src/execution_variables.py), [classes.py](file:///d:/Git/Shuffle-Move-Helper/app/src/classes.py), [shuffle_config_files.py](file:///d:/Git/Shuffle-Move-Helper/app/src/shuffle_config_files.py), [custom_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/custom_utils.py), [match_icons.py](file:///d:/Git/Shuffle-Move-Helper/app/src/match_icons.py), and [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py), with 18 unit tests in [test_metal_tracker.py](file:///d:/Git/Shuffle-Move-Helper/tests/test_metal_tracker.py).
+
+### Execution Loop & Recognition Optimizations (Completed in `Shuffle-Move-Helper`)
+- **Board-Settle State Machine (`67b6d02`, `6b72e27`, `5fa3d84`, `50a9924`, `fa2f744`):** Added [board_settle.py](file:///d:/Git/Shuffle-Move-Helper/app/src/board_settle.py) (`BoardSettleTracker`) using glint/wobble-resistant blurred BGR 7×7 pooled cell-motion diffing, dimming/banner detection (`is_board_fully_dimmed`, `min_row_corner_brightness`), rejected-swipe fast-exit, `Fast Swipe` settle routing, and a lightweight in-memory mid-combo Tapper path (`try_mid_combo_tapper`), covered by [test_board_settle.py](file:///d:/Git/Shuffle-Move-Helper/tests/test_board_settle.py).
+- **Audio-First Settle Gate (`5d60849`, `724dcad`, `e6d3fd6`, `97bc895`):** Added optional `scrcpy-server` real-time 50ms PCM audio monitor ([audio_capture.py](file:///d:/Git/Shuffle-Move-Helper/app/src/audio_capture.py)) with stale-frame guard, banner retry, automatic visual settle fallback, Extra-tab `audio_settle` switch, and UI/logging deadlock fixes ([log_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/log_utils.py), [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py)), covered by [test_audio_settle.py](file:///d:/Git/Shuffle-Move-Helper/tests/test_audio_settle.py).
+- **Persistent Worker Loop & Two-Phase Execution (`67b6d02`):** Replaced `master.after` thread-spawning with a single daemon worker (`_execution_loop_worker`) using a `threading.Event` and generation counter, marshaled UI updates onto the Tk main thread, removed blind post-move and Meowth sleeps, skipped `loadNewBoard()` when `can_swipe` is `False`, and added per-turn timing logs.
+- **Fast Capture, Disk I/O, OCR Caching, & Vectorized Icon Matching (`67b6d02`, `6b72e27`, `e89cc4b`):** Added auto-probed raw `RGBA_8888` vs direct-PNG `screencap` (`adb_run_screenshot_cv2`) with multi-display discovery, in-memory `last_screen_image` (skipping `last_screen.png` writes unless debug is on), blank-mask OCR early-exit, HUD crop-diff and per-stage OCR caching overlapped with cell matching via `ThreadPoolExecutor`, single-pass `768×768` board resize, and L2-normalized vectorized matching (`_icon_matrix_cache` + `match_cells_vectorized`).
+
+> [!TIP]
+> **Synergy with remaining Phases 3 & 4:** Vectorized `_icon_matrix_cache` / `match_cells_vectorized` simplifies adding center-crop and full-catalog lookups; fast `adb_run_screenshot_cv2()` keeps the 3-frame barrier purity burst low-latency; and per-stage OCR caching already handles `stage_name`, `stage_shuflle_move_id`, and `escalation_stage_number`.
 
 ---
 
@@ -42,7 +59,7 @@ flowchart TD
 
 ---
 
-## Part 1: Metal Block Countdown Tracking
+## Part 1: Metal Block Countdown Tracking *(Completed)*
 
 ### Why This Works Cleanly in Shuffle-Move Already
 Shuffle-Move already implements full metal countdown mechanics:
@@ -306,30 +323,27 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
 
 ## Ordered Implementation Roadmap
 
-### Phase 1 — Shuffle-Move (Java): Quiet Move Execution & Live Board Query
+### Phase 1 — Shuffle-Move (Java): Quiet Move Execution & Live Board Query *(Completed)*
 - **Files:**
-  - [ShuffleController.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleController.java) (`startSocketServer` L196–245, `doSelectedMove` L543–553)
-  - [ShuffleModel.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleModel.java) (`doSelectedMove` L1009–1042)
-  - Unit tests under `d:\Git\Shuffle-Move\src\test\java\...`
-- **Changes:**
-  1. Fix `loadNewBoard` hang when `loadAll()` returns `false`.
-  2. Add `ShuffleModel.doSelectedMoveQuiet(String expectedMoveCoords)` and `ShuffleController.doSelectedMoveQuiet(...)` (EDT-safe, updates board + `undoStack` + moves/score + repaint, no `toFront()`, no `setDataChanged()`).
-  3. Add socket commands `applyMove <r1>,<c1> -> <r2>,<c2>`, `getBoard`, and `getAllResults`.
+  - [ShuffleController.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleController.java)
+  - [ShuffleModel.java](file:///d:/Git/Shuffle-Move/src/main/java/shuffle/fwk/ShuffleModel.java)
+  - [MetalCountdownSocketTest.java](file:///d:/Git/Shuffle-Move/src/test/java/shuffle/test/fwk/MetalCountdownSocketTest.java)
+- **Completed Changes:**
+  1. Fixed `loadNewBoard` hang when `loadAll()` returns `false` via `loadAllForSocket()` + 45s timeout guard.
+  2. Added `ShuffleModel.doSelectedMoveQuiet(List<Integer>)` and `ShuffleController.doSelectedMoveQuiet(...)` (EDT-safe, updates board + `undoStack` + moves/score + repaint, no `toFront()`, no `setDataChanged()`).
+  3. Added `serializeBoard()` and socket commands `applyMove <r1>,<c1> -> <r2>,<c2>`, `getBoard`, and `getAllResults` in `handleSocketCommand()`.
 
-### Phase 2 — Helper (Python): Metal Countdown Reconciliation
+### Phase 2 — Helper (Python): Metal Countdown Reconciliation *(Completed)*
 - **Files:**
-  - [socket_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/socket_utils.py)
-  - [execution_variables.py](file:///d:/Git/Shuffle-Move-Helper/app/src/execution_variables.py)
-  - New module `app/src/metal_tracker.py` (pure logic, easily unit-tested without ADB)
-  - [match_icons.py](file:///d:/Git/Shuffle-Move-Helper/app/src/match_icons.py)
-  - [shuffle_config_files.py](file:///d:/Git/Shuffle-Move-Helper/app/src/shuffle_config_files.py)
-- **Changes:**
-  1. Add `apply_move()` and `get_board()` socket clients.
-  2. Track `pending_move`, `pre_move_moves_left`, `last_written_board`, and `tapper_used_last_turn` in `ExecutionVariable` (reset in `clear_stage_variables()`).
-  3. Implement column-wise bottom-to-top metal reconciliation + manual-edit detection in `metal_tracker.py`.
-  4. Apply reconciled `Metal_1`–`Metal_5` names only at `update_board_file()` serialization so internal `"Metal"` checks in Tapper/masking remain unaffected.
+  - [metal_tracker.py](file:///d:/Git/Shuffle-Move-Helper/app/src/metal_tracker.py) & [test_metal_tracker.py](file:///d:/Git/Shuffle-Move-Helper/tests/test_metal_tracker.py)
+  - [socket_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/socket_utils.py), [execution_variables.py](file:///d:/Git/Shuffle-Move-Helper/app/src/execution_variables.py), [classes.py](file:///d:/Git/Shuffle-Move-Helper/app/src/classes.py), [custom_utils.py](file:///d:/Git/Shuffle-Move-Helper/app/src/custom_utils.py), [shuffle_config_files.py](file:///d:/Git/Shuffle-Move-Helper/app/src/shuffle_config_files.py), [match_icons.py](file:///d:/Git/Shuffle-Move-Helper/app/src/match_icons.py), [main.py](file:///d:/Git/Shuffle-Move-Helper/app/main.py)
+- **Completed Changes:**
+  1. Added `send_command()`, `apply_move()`, and `get_board()` socket clients.
+  2. Tracked `pending_move`, `pre_move_moves_left`, `pre_move_board`, `last_written_board`, `last_scan_moves_left`, and `tapper_used_last_turn` in `ExecutionVariable`, preserving metal tracking across F2 manual execution (`keep_id=True`) and loop-off transitions (`keep_metal=True`).
+  3. Implemented column-wise bottom-to-top DP metal reconciliation, manual-edit detection, cold-start live-board adoption, new-stage reset detection, and unreadable-moves fallback in `metal_tracker.py`.
+  4. Applied reconciled `Metal_1`–`Metal_4`/`Metal` names at `board.txt` serialization while preserving internal `"Metal"` compatibility for Tapper/masking.
 
-### Phase 3 — Helper (Python): Persistent User Assets, Barrier Fallback, & Purity-Gated Auto-Save
+### Phase 3 — Helper (Python): Persistent User Assets, Barrier Fallback, & Purity-Gated Auto-Save *(Pending)*
 - **Files:**
   - [constants.py](file:///d:/Git/Shuffle-Move-Helper/app/src/constants.py) (`USER_ASSETS_PATH` + `USER_IMAGES_BARRIER_PATH` / `USER_IMAGES_EXTRA_PATH`)
   - [classes.py](file:///d:/Git/Shuffle-Move-Helper/app/src/classes.py) (`Icon.populate_images` reads bundled + user assets)
@@ -341,7 +355,7 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
   2. Lower `has_white_border` threshold from `170` → `160` (0.00% FP, 97.8% TP) and run center-crop `[18:110, 18:110]` fallback whenever a barriered tile lacks a matching real barrier template.
   3. On missing barrier species, run 3-frame stability + shine + rotation purity check; auto-save if pure, notify user if impure after 2 attempts.
 
-### Phase 4 — Helper (Python): Stage Disruption Hint Table, Special Stage Resolver, & Hybrid Auto-Team Correction
+### Phase 4 — Helper (Python): Stage Disruption Hint Table, Special Stage Resolver, & Hybrid Auto-Team Correction *(Pending)*
 - **Files:**
   - New build-time script `tools/build_stage_disruptions.py` → generates `assets/stage_disruptions.json` (and `tools/build_catalog_embeddings.py` or lazy cache for `catalog_embeddings.npz`)
   - New module `app/src/stage_resolver.py` (Main / EX / EB / Special Stage identification + `learned_stage_disruptions.json` cache)
@@ -355,9 +369,9 @@ We cross-referenced all 492 `SP_*` stages in `stages_mobile.txt` against `Pokemo
 ## Verification Plan
 
 1. **Shuffle-Move (Java):**
-   - `mvn test` in `d:\Git\Shuffle-Move` — add JUnit tests verifying `doSelectedMoveQuiet` decrements `Metal_5` → `Metal_4` → … → `Metal_1` → `Air`, preserves undo stack, and does not trigger re-simulation; test `loadNewBoard` with unchanged `board.txt` does not hang; test `getBoard` + `applyMove` round-trip over loopback socket.
-2. **Helper Unit Tests (Python — `C:\Python311\python.exe -m pytest` / `unittest`):**
-   - `metal_tracker.py`: test exact stay, extra-skyfall gravity drop, disruption adding new `Metal_5`, Block Smash removing a block, manual edit preservation from `getBoard`, and rejected swipe (no decrement).
+   - *[Done]* `MetalCountdownSocketTest`, `BoardTest`, and `SimulationTaskTest` pass via `JUnitCore` (12/12 OK) verifying `doSelectedMoveQuiet` decrements `Metal` → `Metal_4` → … → `Metal_1` → gravity/erasure, preserves undo stack, skips re-simulation, avoids `loadNewBoard` hangs on unchanged files, and handles `getBoard` + `applyMove`.
+2. **Helper Unit Tests (Python — `C:\Python311\python.exe -m unittest discover -s tests -v`):**
+   - *[Done]* `test_metal_tracker.py` (18 tests: exact stay, gravity drop, disruption spawn, Block Smash, mixed vanish/spawn, barrier prefix, Tapper degradation, manual edits, rejected swipe, cold-start adoption, manual execution/F2, new-stage reset), plus `test_board_settle.py` and `test_audio_settle.py`.
    - `barrier_utils.py`: test purity filter against known clean (`Zygarde-50.png`, `_Metal.png`) vs known shine/rotated (`Zygarde-50_2.png`, `_Metal_1.png`, `Shaymin_1.png`) images from `assets/icons_barrier`, plus synthetic multi-frame motion/shine injection.
    - `build_stage_disruptions.py` & `stage_resolver.py`: verify Main 1–580 parsing accuracy on spot-checked stages, EB level-range lookup, Special Stage `(StageName, moves)` disambiguation, and `learned_stage_disruptions.json` persistence.
    - `team_auto_correct.py`: verify **`adb_move=False` strictly disables all auto-add, prompts, and `has_barrier` auto-toggling**; verify Tier A auto-adds only when visual + hint agree; verify `has_barrier` auto-enables when hinted and `adb_move=True`; verify Tier B prompts and respects "Ignore for This Stage".
