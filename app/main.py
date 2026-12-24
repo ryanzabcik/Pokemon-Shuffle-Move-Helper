@@ -493,16 +493,17 @@ class ImageSelectorApp():
         self.frame4_1_top_2_1_var = tk.BooleanVar(value=config_utils.config_values.get("is_puzzle_stage"))      
         self.frame4_1_top_2_2_var = tk.BooleanVar(value=config_utils.config_values.get("pause_survival")) 
         self.frame4_1_top_2_3_var = tk.BooleanVar(value=config_utils.config_values.get("expand_mega")) 
-        self.frame4_1_top_2_4_var = tk.BooleanVar(value=config_utils.config_values.get("placeholder"))
+        self.frame4_1_top_2_4_var = tk.BooleanVar(value=config_utils.config_values.get("audio_settle", False))
         
         self.frame4_1_top_2_1_switch = customtkinter.CTkSwitch(frame4_1_top_2, variable=self.frame4_1_top_2_1_var, command=lambda: self.update_switch_config(self.frame4_1_top_2_1_var, "is_puzzle_stage"), text="Puzzle Stage", onvalue=True, offvalue=False)
         self.frame4_1_top_2_2_switch = customtkinter.CTkSwitch(frame4_1_top_2, variable=self.frame4_1_top_2_2_var, command=lambda: self.update_switch_config(self.frame4_1_top_2_2_var, "pause_survival"), text="Pause Survival", onvalue=True, offvalue=False)
         self.frame4_1_top_2_3_switch = customtkinter.CTkSwitch(frame4_1_top_2, variable=self.frame4_1_top_2_3_var, command=lambda: self.update_switch_config(self.frame4_1_top_2_3_var, "expand_mega"), text="Expand Mega", onvalue=True, offvalue=False)
-        self.frame4_1_top_2_4_switch = customtkinter.CTkSwitch(frame4_1_top_2, variable=self.frame4_1_top_2_4_var, command=lambda: self.update_switch_config(self.frame4_1_top_2_4_var, "placeholder"), text="placeholder", onvalue=True, offvalue=False)
+        self.frame4_1_top_2_4_switch = customtkinter.CTkSwitch(frame4_1_top_2, variable=self.frame4_1_top_2_4_var, command=lambda: self.update_switch_config(self.frame4_1_top_2_4_var, "audio_settle"), text="Audio Settle", onvalue=True, offvalue=False)
         
         self.widget_dict["switch_is_puzzle_stage"] = self.frame4_1_top_2_1_switch
         self.widget_dict["switch_pause_survival"] = self.frame4_1_top_2_2_switch
         self.widget_dict["switch_expand_mega"] = self.frame4_1_top_2_3_switch
+        self.widget_dict["switch_audio_settle"] = self.frame4_1_top_2_4_switch
 
         self.frame4_1_top_2_1_switch.pack(side=tk.TOP, anchor=tk.W, padx=1)
         self.frame4_1_top_2_2_switch.pack(side=tk.TOP, anchor=tk.W, padx=1)
@@ -992,6 +993,7 @@ class ImageSelectorApp():
             if not self.frame3_1_top_1_1_var_control_loop.get():
                 self._loop_generation += 1
                 self._loop_stop_event.set()
+                match_icons.stop_audio_monitor()
                 current_run.thread_sleep_timer = 0
                 log.info("Loop Mode Off")
                 current_run.is_loop_active = False
@@ -1315,6 +1317,7 @@ def merge_tooltip_pil_images(*args):
 
 def on_closing():
    # Perform any cleanup here if necessary
+   match_icons.stop_audio_monitor()
    root.destroy()
    sys.exit()
 

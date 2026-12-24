@@ -1,0 +1,240 @@
+import sys
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+APP_DIR = Path(__file__).resolve().parent.parent / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from src import audio_capture, board_settle
+
+
+def make_pcm_chunk(amplitude: int, samples: int = 4800) -> bytes:
+    """Create little-endian int16 PCM bytes with constant square-ish magnitude."""
+    arr = np.full(samples, amplitude, dtype="<i2")
+    return arr.tobytes()
+
+
+def make_board_with_rows(row_values: list[int], size: int = 360) -> np.ndarray:
+    img = np.zeros((size, size, 3), dtype=np.uint8)
+    row_h = size // 6
+    for r, val in enumerate(row_values):
+        img[r * row_h : (r + 1) * row_h, :] = val
+    return img
+
+
+class TestAudioActivityBuffer(unittest.TestCase):
+    def test_pcm_rms_and_silence_queries(self):
+        buf = audio_capture.AudioActivityBuffer(max_entries=100)
+        self.assertEqual(buf.silence_duration(10.0, 10.0), 0.0)
+        self.assertIsNone(buf.last_sound_time(10.0))
+
+        rms_silent = buf.push_pcm(make_pcm_chunk(0), now=1.0)
+        self.assertEqual(rms_silent, 0.0)
+        self.assertAlmostEqual(buf.silence_duration(1.5, 10.0), 0.5)
+
+        rms_loud = buf.push_pcm(make_pcm_chunk(80), now=2.0)
+        self.assertAlmostEqual(rms_loud, 80.0, places=2)
+        self.assertEqual(buf.last_sound_time(10.0), 2.0)
+        self.assertTrue(buf.had_sound_since(1.9, 10.0))
+        self.assertFalse(buf.had_sound_since(2.1, 10.0))
+
+        buf.push_pcm(make_pcm_chunk(0), now=2.6)
+        self.assertAlmostEqual(buf.silence_duration(2.6, 10.0), 0.6, places=2)
+
+
+class TestBoardDimmingAndAudioWait(unittest.TestCase):
+    def test_row_corner_means_bright_banner_and_dimmed(self):
+        bright = make_board_with_rows([110, 112, 114, 111, 108, 113])
+        self.assertFalse(board_settle.is_board_dimmed_or_banner(bright))
+        self.assertFalse(board_settle.is_board_fully_dimmed(bright))
+
+        # "Just 3 more moves!" banner covers row 5 (index 4)
+        banner = make_board_with_rows([110, 113, 114, 114, 50, 114])
+        self.assertTrue(board_settle.is_board_dimmed_or_banner(banner))
+        self.assertFalse(board_settle.is_board_fully_dimmed(banner))
+        self.assertAlmostEqual(board_settle.min_row_corner_brightness(banner), 50.0, places=1)
+
+        # Full combo / Victory dim overlay
+        dimmed = make_board_with_rows([46, 47, 47, 47, 43, 47])
+        self.assertTrue(board_settle.is_board_dimmed_or_banner(dimmed))
+        self.assertTrue(board_settle.is_board_fully_dimmed(dimmed))
+
+    def test_evaluate_audio_wait_states(self):
+        buf = audio_capture.AudioActivityBuffer()
+
+        # Normal move: SFX burst then quiet window
+        buf.push_rms(90.0, now=1.0)
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.3), "wait")
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.6), "ready_quiet")
+
+        # Disruption move: brief 0.2s dip between combo and disruption SFX stays WAIT
+        buf.clear()
+        buf.push_rms(85.0, now=1.0)
+        buf.push_rms(4.7, now=1.2)
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.35, min_quiet_seconds=0.65), "wait")
+        buf.push_rms(120.0, now=1.4)
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.9, min_quiet_seconds=0.65), "wait")
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 2.1, min_quiet_seconds=0.65), "ready_quiet")
+
+        # Silent rejected swipe -> ready_no_sound after no_sound_timeout
+        buf.clear()
+        buf.push_rms(0.0, now=0.6)
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.5, no_sound_timeout=1.5), "wait")
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 2.1, no_sound_timeout=1.5), "ready_no_sound")
+
+        # Hard max_wait_seconds cap
+        self.assertEqual(
+            board_settle.evaluate_audio_wait(buf, 0.5, 17.0, max_wait_seconds=16.0),
+            "ready_timeout",
+        )
+
+
+class TestWaitForBoardReadyAudio(unittest.TestCase):
+    def _import_match_icons(self):
+        fake_adbutils = types.ModuleType("adbutils")
+        fake_adbutils.AdbDevice = object
+
+        class _DummyClient:
+            def __init__(self, *a, **kw):
+                pass
+            def server_kill(self):
+                pass
+            def device_list(self):
+                return []
+            def device(self):
+                raise RuntimeError("no device")
+
+        fake_adbutils.AdbClient = _DummyClient
+        prev = sys.modules.get("adbutils")
+        if "src.match_icons" not in sys.modules:
+            sys.modules["adbutils"] = fake_adbutils
+        try:
+            with mock.patch("time.sleep"):
+                from src import match_icons
+            return match_icons
+        finally:
+            if prev is not None:
+                sys.modules["adbutils"] = prev
+            else:
+                sys.modules.pop("adbutils", None)
+
+    def _make_fake_monitor(self, running=True):
+        buf = audio_capture.AudioActivityBuffer()
+        return types.SimpleNamespace(buffer=buf, is_running=running)
+
+    def test_happy_path_single_capture(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor()
+        bright = make_board_with_rows([110] * 6)
+        stop_event = threading.Event()
+
+        with (
+            mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+            mock.patch.object(match_icons.adb_utils, "get_new_screenshot", return_value=bright) as mock_cap,
+            mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+            mock.patch.object(match_icons.adb_utils, "crop_board", return_value=bright),
+            mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+            mock.patch.object(match_icons.board_settle, "evaluate_audio_wait", return_value="ready_quiet"),
+        ):
+            img, on_stage, elapsed, caps = match_icons.wait_for_board_ready_audio(
+                stop_event, [], [], False, source="loop"
+            )
+        self.assertTrue(on_stage)
+        self.assertEqual(caps, 1)
+        self.assertEqual(mock_cap.call_count, 1)
+        self.assertIs(img, bright)
+
+    def test_stale_frame_guard_discards_and_recaptures(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor()
+        frame1 = make_board_with_rows([110] * 6)
+        frame2 = make_board_with_rows([112] * 6)
+        stop_event = threading.Event()
+        cap_calls = [0]
+
+        def fake_cap(local_save=None):
+            cap_calls[0] += 1
+            if cap_calls[0] == 1:
+                # Late disruption SFX fires while PNG #1 is downloading!
+                monitor.buffer.push_rms(110.0, now=time.monotonic())
+                return frame1
+            return frame2
+
+        with (
+            mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+            mock.patch.object(match_icons.adb_utils, "get_new_screenshot", side_effect=fake_cap),
+            mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+            mock.patch.object(match_icons.adb_utils, "crop_board", side_effect=lambda im: im),
+            mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+            mock.patch.object(match_icons.board_settle, "evaluate_audio_wait", return_value="ready_quiet"),
+        ):
+            img, on_stage, _, caps = match_icons.wait_for_board_ready_audio(
+                stop_event, [], [], False, source="loop"
+            )
+        self.assertTrue(on_stage)
+        self.assertEqual(caps, 2)
+        self.assertIs(img, frame2)
+
+    def test_banner_frame_retries_and_caps_at_max_retries(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor()
+        banner = make_board_with_rows([110, 112, 112, 112, 50, 112])
+        clear = make_board_with_rows([112] * 6)
+        stop_event = threading.Event()
+
+        # Case 1: banner clears on 2nd frame
+        with (
+            mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+            mock.patch.object(match_icons.adb_utils, "get_new_screenshot", side_effect=[banner, clear]),
+            mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+            mock.patch.object(match_icons.adb_utils, "crop_board", side_effect=lambda im: im),
+            mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+            mock.patch.object(match_icons.board_settle, "evaluate_audio_wait", return_value="ready_quiet"),
+            mock.patch.object(stop_event, "wait", return_value=False),
+        ):
+            img, on_stage, _, caps = match_icons.wait_for_board_ready_audio(
+                stop_event, [], [], False, source="loop"
+            )
+        self.assertTrue(on_stage)
+        self.assertEqual(caps, 2)
+        self.assertIs(img, clear)
+
+        # Case 2: persistent dim stops after AUDIO_DIM_MAX_RETRIES (3 retries -> 4 captures)
+        with (
+            mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+            mock.patch.object(match_icons.adb_utils, "get_new_screenshot", return_value=banner),
+            mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+            mock.patch.object(match_icons.adb_utils, "crop_board", side_effect=lambda im: im),
+            mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+            mock.patch.object(match_icons.board_settle, "evaluate_audio_wait", return_value="ready_quiet"),
+            mock.patch.object(stop_event, "wait", return_value=False),
+        ):
+            _, on_stage, _, caps = match_icons.wait_for_board_ready_audio(
+                stop_event, [], [], False, source="loop"
+            )
+        self.assertTrue(on_stage)
+        self.assertEqual(caps, board_settle.AUDIO_DIM_MAX_RETRIES + 1)
+
+    def test_disconnected_monitor_returns_none_for_visual_fallback(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor(running=False)
+        stop_event = threading.Event()
+
+        with mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor):
+            res = match_icons.wait_for_board_ready_audio(stop_event, [], [], False, source="loop")
+        self.assertIsNone(res)
+
+
+if __name__ == "__main__":
+    unittest.main()

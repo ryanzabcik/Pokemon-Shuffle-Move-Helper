@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from pathlib import Path
 from src.embed import loaded_embedder
-from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils, metal_tracker, board_settle
+from src import constants, custom_utils, config_utils, socket_utils, shuffle_config_files, adb_utils, log_utils, file_utils, tapper_utils, metal_tracker, board_settle, audio_capture
 from src.board_settle import BoardSettleTracker, SettleDecision
 from src.execution_variables import current_run
 from src.classes import Icon, Match, Pokemon, MatchResult, Board
@@ -27,7 +27,29 @@ log = log_utils.get_logger()
 loaded_icons_cache: dict[str, Icon] = {}
 _icon_matrix_cache: dict = {}
 _worker_pool = ThreadPoolExecutor(max_workers=3)
+_audio_monitor: Optional[audio_capture.ScrcpyAudioMonitor] = None
 fixed_tuple_positions = [("None", 7), ("None", 10)]
+
+
+def ensure_audio_monitor_started() -> Optional[audio_capture.ScrcpyAudioMonitor]:
+    global _audio_monitor
+    if _audio_monitor is not None and _audio_monitor.is_running:
+        return _audio_monitor
+    if _audio_monitor is None:
+        _audio_monitor = audio_capture.ScrcpyAudioMonitor(
+            lambda: current_run.adb_device,
+            logger=log,
+        )
+    if _audio_monitor.start():
+        return _audio_monitor
+    return None
+
+
+def stop_audio_monitor() -> None:
+    global _audio_monitor
+    if _audio_monitor is not None:
+        _audio_monitor.stop()
+        _audio_monitor = None
 
 def load_icon_classes(values_to_execute: list[Pokemon], has_barriers):
     icons_list = []
@@ -640,8 +662,140 @@ def try_mid_combo_tapper(current_screen_image, icons_list, pokemon_list: list[Po
     return executed
 
 
+def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
+    """Audio-driven settle gate with stale-frame guard and dimming/banner check.
+
+    Returns None if the audio monitor cannot run or disconnects (caller falls back to visual).
+    """
+    monitor = ensure_audio_monitor_started()
+    if monitor is None:
+        return None
+
+    is_meowth = bool(custom_utils.is_meowth_stage())
+    min_quiet = (
+        board_settle.AUDIO_MEOWTH_MIN_QUIET_SECONDS
+        if is_meowth
+        else board_settle.AUDIO_MIN_QUIET_SECONDS
+    )
+    wait_start = time.monotonic()
+    cycle_start = wait_start
+    last_discarded_sfx_ts = None
+    captures = 0
+    dim_retries = 0
+
+    while not stop_event.is_set():
+        status = "wait"
+        while not stop_event.is_set():
+            if not monitor.is_running:
+                log.warning("Audio monitor stopped mid-wait; falling back to visual settle")
+                return None
+            now = time.monotonic()
+            if (now - wait_start) >= board_settle.AUDIO_MAX_WAIT_SECONDS:
+                status = "ready_timeout"
+                break
+            status = board_settle.evaluate_audio_wait(
+                monitor.buffer,
+                cycle_start,
+                now,
+                min_quiet_seconds=min_quiet,
+                rms_threshold=board_settle.AUDIO_ACTIVE_RMS_THRESHOLD,
+                no_sound_timeout=board_settle.AUDIO_NO_SOUND_TIMEOUT,
+                max_wait_seconds=board_settle.AUDIO_MAX_WAIT_SECONDS,
+            )
+            if status != "wait":
+                break
+            stop_event.wait(0.05)
+
+        if stop_event.is_set():
+            return None, None, time.monotonic() - wait_start, captures
+
+        cap_start = time.monotonic()
+        img = adb_utils.get_new_screenshot(local_save=False)
+        captures += 1
+
+        on_stage = adb_utils.has_icon_match(
+            img,
+            constants.ACTIVE_BOARD_IMAGE,
+            source,
+            "StageMenu",
+            extra_timeout=0,
+            click=False,
+            min_point=8,
+        )
+        if not on_stage:
+            elapsed = time.monotonic() - wait_start
+            log.debug(f"Stage ended during audio wait after {elapsed:.2f}s ({captures} capture(s))")
+            return img, False, elapsed, captures
+
+        if not current_run.has_drops and custom_utils.is_check_drops_enabled():
+            verify_drops_logic(img)
+
+        # Stale-frame guard: discard if any new SFX fired after capture started.
+        guard_since = cap_start - 0.1
+        if last_discarded_sfx_ts is not None:
+            guard_since = max(guard_since, last_discarded_sfx_ts + 1e-6)
+        if (
+            monitor.is_running
+            and monitor.buffer.had_sound_since(guard_since, board_settle.AUDIO_ACTIVE_RMS_THRESHOLD)
+            and (time.monotonic() - wait_start) < board_settle.AUDIO_MAX_WAIT_SECONDS
+        ):
+            last_sfx = monitor.buffer.last_sound_time(board_settle.AUDIO_ACTIVE_RMS_THRESHOLD)
+            if last_sfx is not None:
+                last_discarded_sfx_ts = last_sfx
+            log.debug("Audio SFX detected after capture start; discarding stale frame and waiting for silence")
+            cycle_start = cap_start
+            continue
+
+        board_crop = adb_utils.crop_board(img)
+        min_row = board_settle.min_row_corner_brightness(board_crop)
+        fully_dimmed = board_settle.is_board_fully_dimmed(board_crop)
+
+        if fully_dimmed and custom_utils.is_tapper_active():
+            if verify_active_combo(img, source):
+                tapped = try_mid_combo_tapper(img, icons_list, pokemon_list, has_barriers, source)
+                if tapped:
+                    cycle_start = time.monotonic()
+                    dim_retries = 0
+                    continue
+
+        if (
+            min_row < board_settle.BOARD_DIM_CORNER_THRESHOLD
+            and dim_retries < board_settle.AUDIO_DIM_MAX_RETRIES
+            and (time.monotonic() - wait_start) < board_settle.AUDIO_MAX_WAIT_SECONDS
+        ):
+            dim_retries += 1
+            log.debug(
+                f"Board dimmed or banner visible after audio silence "
+                f"(min_row={min_row:.1f}, fully_dimmed={fully_dimmed}, retry={dim_retries}); re-checking"
+            )
+            if stop_event.wait(0.6):
+                return None, None, time.monotonic() - wait_start, captures
+            cycle_start = time.monotonic()
+            continue
+
+        elapsed = time.monotonic() - wait_start
+        log.debug(
+            f"Board settled via audio in {elapsed:.2f}s "
+            f"({captures} capture(s), status={status}, min_row={min_row:.1f})"
+        )
+        return img, True, elapsed, captures
+
+    return None, None, time.monotonic() - wait_start, captures
+
+
 def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
-    """Phase 1: lightweight polling gate until combo and disruption animations finish."""
+    """Phase 1: audio-first (when enabled) or board-dimming visual settle gate."""
+    if custom_utils.is_audio_settle_enabled():
+        audio_res = wait_for_board_ready_audio(
+            stop_event,
+            pokemon_list,
+            icons_list,
+            has_barriers,
+            source=source,
+        )
+        if audio_res is not None:
+            return audio_res
+
     wait_start = time.monotonic()
     fast_swipe = bool(custom_utils.is_fast_swipe())
     is_meowth = bool(custom_utils.is_meowth_stage())
@@ -670,6 +824,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         min_quiet_seconds=min_quiet,
         now=time.monotonic(),
     )
+    banner_retries = 0
 
     while not stop_event.is_set():
         cap_start = time.monotonic()
@@ -691,11 +846,22 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         if not current_run.has_drops and custom_utils.is_check_drops_enabled():
             verify_drops_logic(img)
 
-        combo_active = verify_active_combo(img, source)
         board_crop = adb_utils.crop_board(img)
-        decision = tracker.update(board_crop, combo_active, cap_start)
+        fully_dimmed = board_settle.is_board_fully_dimmed(board_crop)
+        min_row = board_settle.min_row_corner_brightness(board_crop)
+        decision = tracker.update(board_crop, fully_dimmed, cap_start)
+
+        if (
+            decision == SettleDecision.READY
+            and min_row < board_settle.BOARD_DIM_CORNER_THRESHOLD
+            and banner_retries < 2
+        ):
+            banner_retries += 1
+            decision = SettleDecision.WAIT
+
         log.debug(
-            f"Settle poll #{tracker.polls}: combo={combo_active}, fast_swipe={fast_swipe}, fast_exit={use_fast_exit}, "
+            f"Settle poll #{tracker.polls}: dimmed={fully_dimmed}, min_row={min_row:.1f}, "
+            f"fast_swipe={fast_swipe}, fast_exit={use_fast_exit}, "
             f"moving={tracker.last_moving_cells}, max_diff={tracker.last_max_diff:.1f}, "
             f"p90={tracker.last_p90_diff:.1f}, decision={decision.value}"
         )

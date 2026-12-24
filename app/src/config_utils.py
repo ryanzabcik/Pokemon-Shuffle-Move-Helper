@@ -11,6 +11,7 @@ def create_default_config():
     "auto_next_stage": False, #type: ignore
     "timed_stage": False, #type: ignore
     "tapper": False, #type: ignore
+    "audio_settle": False, #type: ignore
     "placeholder": False, #type: ignore
     }
 

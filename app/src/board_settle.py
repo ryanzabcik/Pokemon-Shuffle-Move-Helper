@@ -36,6 +36,14 @@ POST_COMBO_MINOR_FLICKER_MAX_CELLS = 2
 TAPPER_MAX_MOVING_CELLS = 6
 TAPPER_STABLE_FRAMES = 2
 
+BOARD_DIM_CORNER_THRESHOLD = 75.0
+AUDIO_ACTIVE_RMS_THRESHOLD = 10.0
+AUDIO_MIN_QUIET_SECONDS = 0.55
+AUDIO_MEOWTH_MIN_QUIET_SECONDS = 0.65
+AUDIO_NO_SOUND_TIMEOUT = 1.5
+AUDIO_MAX_WAIT_SECONDS = 16.0
+AUDIO_DIM_MAX_RETRIES = 3
+
 
 class SettleDecision(Enum):
     WAIT = "wait"
@@ -121,6 +129,76 @@ def crops_are_identical(
     if crop_a.shape != crop_b.shape or crop_a.size == 0:
         return False
     return float(np.mean(cv2.absdiff(crop_a, crop_b))) <= mean_threshold
+
+
+def compute_row_corner_means(board_img: np.ndarray) -> list[float]:
+    """Return the mean grayscale brightness of cell-corner patches for each of 6 rows."""
+    if board_img.ndim == 3:
+        if board_img.shape[2] == 4:
+            gray = cv2.cvtColor(board_img, cv2.COLOR_BGRA2GRAY)
+        else:
+            gray = cv2.cvtColor(board_img, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = board_img
+    bh, bw = gray.shape[:2]
+    ch = bh // NUM_ROWS
+    cw = bw // NUM_COLS
+    cell_min = min(ch, cw)
+    pad = max(1, cell_min // 40)
+    patch = max(2, cell_min // 25)
+    row_means: list[float] = []
+    for r in range(NUM_ROWS):
+        y0 = r * ch + pad
+        y1 = min((r + 1) * ch, y0 + patch)
+        patches = []
+        for c in range(NUM_COLS):
+            x0 = c * cw + pad
+            x1 = min((c + 1) * cw, x0 + patch)
+            patches.append(gray[y0:y1, x0:x1])
+        row_means.append(float(np.mean(patches)))
+    return row_means
+
+
+def min_row_corner_brightness(board_img: np.ndarray) -> float:
+    return min(compute_row_corner_means(board_img))
+
+
+def is_board_dimmed_or_banner(
+    board_img: np.ndarray,
+    threshold: float = BOARD_DIM_CORNER_THRESHOLD,
+) -> bool:
+    """Return True if the full board is dimmed or a single row is covered by a banner."""
+    return min_row_corner_brightness(board_img) < threshold
+
+
+def is_board_fully_dimmed(
+    board_img: np.ndarray,
+    threshold: float = BOARD_DIM_CORNER_THRESHOLD,
+) -> bool:
+    """Return True if the entire board is dimmed (active combo / clearing / clear screen)."""
+    return float(np.mean(compute_row_corner_means(board_img))) < threshold
+
+
+def evaluate_audio_wait(
+    buffer,
+    started_at: float,
+    now: float,
+    min_quiet_seconds: float = AUDIO_MIN_QUIET_SECONDS,
+    rms_threshold: float = AUDIO_ACTIVE_RMS_THRESHOLD,
+    no_sound_timeout: float = AUDIO_NO_SOUND_TIMEOUT,
+    max_wait_seconds: float = AUDIO_MAX_WAIT_SECONDS,
+) -> str:
+    """Evaluate audio buffer state since `started_at` -> 'wait' or 'ready_*'."""
+    if (now - started_at) >= max_wait_seconds:
+        return "ready_timeout"
+    last_sfx = buffer.last_sound_time(rms_threshold)
+    if last_sfx is None or last_sfx < started_at:
+        if (now - started_at) >= no_sound_timeout:
+            return "ready_no_sound"
+        return "wait"
+    if (now - last_sfx) >= min_quiet_seconds:
+        return "ready_quiet"
+    return "wait"
 
 
 class BoardSettleTracker:
