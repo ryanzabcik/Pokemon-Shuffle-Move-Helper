@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 import threading
 import time
+import queue
 from src import log_utils
 import sys
 import traceback
@@ -50,9 +51,11 @@ class ImageSelectorApp():
         self._loop_generation = 0
         self._loop_thread = None
         self._loop_state_lock = threading.Lock()
+        self._ui_queue: queue.Queue = queue.Queue()
         self.widget_dict = {} #type: ignore
         self.adb_utils = adb_utils
         self.master: customtkinter.CTk = master
+        self.master.after(30, self._poll_ui_queue)
         self.master.title(f"Pokemon Shuffle Helper {version.current_version}")
         self.create_tab_menu()
         
@@ -852,6 +855,25 @@ class ImageSelectorApp():
                 widget_list.append(image_widgets)
         return widget_list
 
+    def enqueue_ui(self, fn):
+        """Schedule a callable on the Tk main thread without touching Tk from background threads."""
+        self._ui_queue.put(fn)
+
+    def _poll_ui_queue(self):
+        while True:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception as ex:
+                log.debug(f"Queued UI callback failed: {ex}")
+        try:
+            self.master.after(30, self._poll_ui_queue)
+        except Exception:
+            pass
+
     def _get_loop_inputs(self):
         result = {}
         done = threading.Event()
@@ -866,7 +888,7 @@ class ImageSelectorApp():
                 done.set()
 
         try:
-            self.master.after(0, _read_ui)
+            self.enqueue_ui(_read_ui)
             done.wait(timeout=2.0)
         except Exception:
             return None, False
@@ -876,7 +898,7 @@ class ImageSelectorApp():
 
     def _schedule_disable_loop(self):
         try:
-            self.master.after(0, self.disable_loop)
+            self.enqueue_ui(self.disable_loop)
         except Exception:
             pass
 
@@ -1230,9 +1252,9 @@ class ImageSelectorApp():
     def on_press(self, key):
         try:
             if key == keyboard.Key.f1:
-                self.frame3_1_top_1_4_switch.toggle()
+                self.enqueue_ui(self.frame3_1_top_1_4_switch.toggle)
             elif key == keyboard.Key.f3:  # Check if the key is F3
-                self.frame3_1_top_1_1_switch_control_loop.toggle()
+                self.enqueue_ui(self.frame3_1_top_1_1_switch_control_loop.toggle)
             elif key == keyboard.Key.f2:
                     current_run.clear_stage_variables(keep_id=True)
                     self.execute_board_analysis_threaded(source="manual")

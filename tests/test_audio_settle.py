@@ -327,7 +327,7 @@ class TestThreadSafeShutdownAndLogging(unittest.TestCase):
 
         class _FakeWidget:
             def after(self, delay_ms, fn):
-                scheduled.append((delay_ms, fn))
+                scheduled.append((delay_ms, fn, threading.get_ident()))
             def delete(self, *args):
                 direct_widget_calls.append(("delete", threading.get_ident()))
             def insert(self, *args):
@@ -335,11 +335,14 @@ class TestThreadSafeShutdownAndLogging(unittest.TestCase):
             def see(self, *args):
                 direct_widget_calls.append(("see", threading.get_ident()))
 
-        handler = log_utils.LogHandler(_FakeWidget(), max_lines=10)
-        bg_ident = [None]
+        main_ident = threading.get_ident()
+        handler = log_utils.LogHandler(_FakeWidget(), max_lines=10, poll_interval_ms=50)
+        # Poll timer started on main thread during __init__
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], 50)
+        self.assertEqual(scheduled[0][2], main_ident)
 
         def _emit_from_bg():
-            bg_ident[0] = threading.get_ident()
             for i in range(5):
                 rec = logging.LogRecord("t", logging.INFO, "f.py", 1, f"msg {i}", (), None)
                 handler.emit(rec)
@@ -348,15 +351,19 @@ class TestThreadSafeShutdownAndLogging(unittest.TestCase):
         t.start()
         t.join(timeout=2.0)
 
-        # Must NOT touch Tk widget from background thread; coalesced into 1 after(0, ...)
+        # Background thread must make ZERO calls to Tk widget (not even .after!)
         self.assertEqual(direct_widget_calls, [])
         self.assertEqual(len(scheduled), 1)
-        self.assertEqual(scheduled[0][0], 0)
 
-        # Running scheduled callback on main thread updates widget once
+        # First main-thread poll flushes all 5 coalesced messages and reschedules
         scheduled[0][1]()
         self.assertEqual(len(direct_widget_calls), 3)
-        self.assertTrue(all(tid != bg_ident[0] for _, tid in direct_widget_calls))
+        self.assertEqual(len(scheduled), 2)
+
+        # Second poll with no new logs skips touching the widget
+        scheduled[1][1]()
+        self.assertEqual(len(direct_widget_calls), 3)
+        self.assertEqual(len(scheduled), 3)
 
 
 if __name__ == "__main__":

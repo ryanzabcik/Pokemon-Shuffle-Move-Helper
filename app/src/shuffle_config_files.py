@@ -303,9 +303,12 @@ def update_gradingModes_file(source, mega_activated, current_board):
         current_run.current_strategy = strategy
         try:
             root = current_run.root
-            if root is not None and hasattr(root, "master") and hasattr(root, "strategy_combobox_var"):
+            if root is not None and hasattr(root, "strategy_combobox_var"):
                 display_strategy = constants.move_strategy.get(strategy, strategy)
-                root.master.after(0, lambda s=display_strategy: root.strategy_combobox_var.set(s))
+                if hasattr(root, "enqueue_ui"):
+                    root.enqueue_ui(lambda s=display_strategy: root.strategy_combobox_var.set(s))
+                elif hasattr(root, "master"):
+                    root.master.after(0, lambda s=display_strategy: root.strategy_combobox_var.set(s))
         except Exception:
             pass
     else:

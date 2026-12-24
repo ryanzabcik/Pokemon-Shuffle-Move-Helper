@@ -10,33 +10,40 @@ from pathlib import Path
 import threading
 
 class LogHandler(logging.Handler):
-    def __init__(self, widget, max_lines=50):
+    def __init__(self, widget, max_lines=50, poll_interval_ms=50):
         super().__init__()
         self.widget = widget
         self.max_lines = max_lines
+        self._poll_interval_ms = poll_interval_ms
         self.log_lines = deque(maxlen=max_lines) #type: ignore
         self._lock = threading.Lock()
-        self._update_scheduled = False
+        self._dirty = False
         self.setFormatter(logging.Formatter(f'%(asctime)s.%(msecs)03d %(levelname)s - %(filename)s_%(lineno)d - %(message)s', "%Y-%m-%d %H:%M:%S"))
+        if hasattr(self.widget, "after"):
+            try:
+                self.widget.after(self._poll_interval_ms, self._poll_widget)
+            except Exception:
+                pass
 
     def emit(self, record):
         msg = self.format(record)
-        should_schedule = False
         with self._lock:
             self.log_lines.append(msg)
-            if not self._update_scheduled:
-                self._update_scheduled = True
-                should_schedule = True
-        if should_schedule:
-            try:
-                self.widget.after(0, self.update_widget)
-            except Exception:
-                with self._lock:
-                    self._update_scheduled = False
+            self._dirty = True
+
+    def _poll_widget(self):
+        with self._lock:
+            dirty = self._dirty
+        if dirty:
+            self.update_widget()
+        try:
+            self.widget.after(self._poll_interval_ms, self._poll_widget)
+        except Exception:
+            pass
 
     def update_widget(self):
         with self._lock:
-            self._update_scheduled = False
+            self._dirty = False
             text = '\n'.join(self.log_lines) + '\n'
         try:
             self.widget.delete("1.0", tk.END)
