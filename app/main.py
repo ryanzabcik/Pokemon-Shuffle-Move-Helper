@@ -882,6 +882,8 @@ class ImageSelectorApp():
 
     def _execution_loop_worker(self, generation: int, stop_event: threading.Event):
         log.info(f"Execution loop worker started (gen={generation})")
+        if custom_utils.is_audio_settle_enabled():
+            match_icons.ensure_audio_monitor_started()
         while not stop_event.is_set() and generation == self._loop_generation:
             if current_run.disable_loop:
                 log.info("Forcing Disable Loop with Sleep Function")

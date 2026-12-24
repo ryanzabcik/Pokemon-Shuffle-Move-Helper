@@ -48,6 +48,52 @@ class TestAudioActivityBuffer(unittest.TestCase):
         buf.push_pcm(make_pcm_chunk(0), now=2.6)
         self.assertAlmostEqual(buf.silence_duration(2.6, 10.0), 0.6, places=2)
 
+    def test_connect_with_retry_handles_early_eof_until_dummy_byte(self):
+        import socket
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        server.listen(5)
+        attempts = [0]
+        expected_pcm = make_pcm_chunk(42, samples=16)
+
+        def _serve():
+            try:
+                while attempts[0] < 3:
+                    conn, _ = server.accept()
+                    attempts[0] += 1
+                    if attempts[0] <= 2:
+                        # Simulate ADB forward closing immediately before scrcpy-server binds
+                        conn.close()
+                    else:
+                        conn.sendall(b"\x00" + expected_pcm)
+                        time.sleep(0.1)
+                        conn.close()
+            finally:
+                server.close()
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+
+        monitor = audio_capture.ScrcpyAudioMonitor(lambda: None)
+        sock = monitor._connect_with_retry(port, timeout=3.0)
+        self.assertIsNotNone(sock)
+        try:
+            data = b""
+            sock.settimeout(1.0)
+            while len(data) < len(expected_pcm):
+                chunk = sock.recv(len(expected_pcm) - len(data))
+                if not chunk:
+                    break
+                data += chunk
+            self.assertEqual(data, expected_pcm)
+            self.assertEqual(attempts[0], 3)
+        finally:
+            sock.close()
+            t.join(timeout=1.0)
+
 
 class TestBoardDimmingAndAudioWait(unittest.TestCase):
     def test_row_corner_means_bright_banner_and_dimmed(self):

@@ -156,7 +156,7 @@ class ScrcpyAudioMonitor:
             and self._thread.is_alive()
         )
 
-    def start(self, timeout: float = 4.0) -> bool:
+    def start(self, timeout: float = 6.0) -> bool:
         with self._lock:
             if self.is_running:
                 return True
@@ -182,16 +182,17 @@ class ScrcpyAudioMonitor:
                     f"{version} scid={scid} video=false audio=true audio_codec=raw "
                     f"audio_source=output control=false tunnel_forward=true "
                     f"send_device_meta=false send_stream_meta=false send_frame_meta=false "
-                    f"send_dummy_byte=false cleanup=true"
+                    f"send_dummy_byte=true cleanup=true"
                 )
                 self._log_debug(f"Starting scrcpy audio server: version={version}, port={local_port}")
                 shell_conn = device.shell(cmd, stream=True)
 
                 sock = self._connect_with_retry(local_port, timeout)
                 if sock is None:
+                    self._log_shell_output(shell_conn)
                     self._safe_close(shell_conn)
                     self._remove_forward(device, local_port, scid)
-                    self._log_warning("Audio monitor: timed out connecting to scrcpy-server socket")
+                    self._log_warning("Audio monitor: timed out waiting for scrcpy-server handshake")
                     return False
 
                 # Verify the device actually streams PCM bytes before marking running.
@@ -200,6 +201,7 @@ class ScrcpyAudioMonitor:
                     first_chunk = sock.recv(CHUNK_BYTES)
                 except Exception as ex:
                     self._log_warning(f"Audio monitor: no initial audio data received: {ex}")
+                    self._log_shell_output(shell_conn)
                     self._safe_close(sock)
                     self._safe_close(shell_conn)
                     self._remove_forward(device, local_port, scid)
@@ -207,6 +209,7 @@ class ScrcpyAudioMonitor:
 
                 if not first_chunk:
                     self._log_warning("Audio monitor: scrcpy-server closed stream immediately")
+                    self._log_shell_output(shell_conn)
                     self._safe_close(sock)
                     self._safe_close(shell_conn)
                     self._remove_forward(device, local_port, scid)
@@ -239,17 +242,36 @@ class ScrcpyAudioMonitor:
                 return False
 
     def _connect_with_retry(self, local_port: int, timeout: float) -> Optional[socket.socket]:
+        """Retry connect + 1-byte dummy handshake until scrcpy-server finishes binding."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(0.3)
+            sock.settimeout(0.5)
             try:
                 sock.connect(("127.0.0.1", local_port))
-                return sock
+                dummy = sock.recv(1)
+                if len(dummy) == 1:
+                    return sock
+                self._safe_close(sock)
             except OSError:
                 self._safe_close(sock)
-                time.sleep(0.05)
+            time.sleep(0.1)
         return None
+
+    def _log_shell_output(self, shell_conn) -> None:
+        if shell_conn is None:
+            return
+        try:
+            raw_sock = getattr(shell_conn, "conn", None)
+            if raw_sock is not None:
+                raw_sock.settimeout(0.3)
+                out = raw_sock.recv(4096)
+                if out:
+                    text = out.decode("utf-8", errors="replace").strip()
+                    if text:
+                        self._log_warning(f"scrcpy-server output: {text}")
+        except Exception:
+            pass
 
     def _reader_loop(self, sock: socket.socket) -> None:
         pending = bytearray()
