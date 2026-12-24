@@ -234,6 +234,17 @@ class TestBoardSettleTracker(unittest.TestCase):
         self.assertEqual(t_same.update(pre, False, now=2.0), SettleDecision.WAIT)
         self.assertFalse(t_same.board_changed_since_swipe)
 
+        # Case 4: Meowth / fast_exit_on_first_quiet=False requires 2 matching frames
+        self.assertEqual(board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS, 2.4)
+        t_two_frame = BoardSettleTracker(
+            pre_swipe_board=pre,
+            fast_exit_on_first_quiet=False,
+            min_quiet_seconds=board_settle.MEOWTH_MIN_QUIET_SECONDS,
+            now=0.0,
+        )
+        self.assertEqual(t_two_frame.update(changed, False, now=1.8), SettleDecision.WAIT)
+        self.assertEqual(t_two_frame.update(changed, False, now=3.9), SettleDecision.READY)
+
     def test_rejected_swipe_fast_exit(self):
         pre = make_board_img(75)
         tracker = BoardSettleTracker(

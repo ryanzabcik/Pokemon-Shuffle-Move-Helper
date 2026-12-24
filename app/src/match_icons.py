@@ -644,12 +644,14 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
     """Phase 1: lightweight polling gate until combo and disruption animations finish."""
     wait_start = time.monotonic()
     fast_swipe = bool(custom_utils.is_fast_swipe())
-    if fast_swipe:
-        target_initial = board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS
-        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
-    elif custom_utils.is_meowth_stage():
+    is_meowth = bool(custom_utils.is_meowth_stage())
+    use_fast_exit = fast_swipe and not is_meowth
+    if is_meowth:
         target_initial = board_settle.MEOWTH_INITIAL_DELAY_SECONDS
         min_quiet = board_settle.MEOWTH_MIN_QUIET_SECONDS
+    elif fast_swipe:
+        target_initial = board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS
+        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
     else:
         target_initial = board_settle.DEFAULT_INITIAL_DELAY_SECONDS
         min_quiet = board_settle.DEFAULT_MIN_QUIET_SECONDS
@@ -664,7 +666,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         pre_swipe_board=current_run.last_swiped_board_crop,
         tapper_enabled=custom_utils.is_tapper_active(),
         ignore_combo=False,
-        fast_exit_on_first_quiet=fast_swipe,
+        fast_exit_on_first_quiet=use_fast_exit,
         min_quiet_seconds=min_quiet,
         now=time.monotonic(),
     )
@@ -693,7 +695,7 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
         board_crop = adb_utils.crop_board(img)
         decision = tracker.update(board_crop, combo_active, cap_start)
         log.debug(
-            f"Settle poll #{tracker.polls}: combo={combo_active}, fast_swipe={fast_swipe}, "
+            f"Settle poll #{tracker.polls}: combo={combo_active}, fast_swipe={fast_swipe}, fast_exit={use_fast_exit}, "
             f"moving={tracker.last_moving_cells}, max_diff={tracker.last_max_diff:.1f}, "
             f"p90={tracker.last_p90_diff:.1f}, decision={decision.value}"
         )
