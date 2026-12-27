@@ -12,6 +12,7 @@ def create_default_config():
     "timed_stage": False, #type: ignore
     "tapper": False, #type: ignore
     "audio_settle": False, #type: ignore
+    "enemy_statused": False, #type: ignore
     "placeholder": False, #type: ignore
     }
 

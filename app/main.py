@@ -514,15 +514,17 @@ class ImageSelectorApp():
         self.frame4_1_top_2_4_switch.pack(side=tk.TOP, anchor=tk.W, padx=1)
 
 
-        self.frame4_1_top_3_1_var = tk.BooleanVar(value=config_utils.config_values.get("placeholder"))      
+        self.frame4_1_top_3_1_var = tk.BooleanVar(value=config_utils.config_values.get("enemy_statused", False))      
         self.frame4_1_top_3_2_var = tk.BooleanVar(value=config_utils.config_values.get("placeholder")) 
         self.frame4_1_top_3_3_var = tk.BooleanVar(value=config_utils.config_values.get("placeholder")) 
         self.frame4_1_top_3_4_var = tk.BooleanVar(value=config_utils.config_values.get("placeholder"))
         
-        self.frame4_1_top_3_1_switch = customtkinter.CTkSwitch(frame4_1_top_3, variable=self.frame4_1_top_3_1_var, command=lambda: self.update_switch_config(self.frame4_1_top_3_1_var, "placeholder"), text="placeholder", onvalue=True, offvalue=False)
+        self.frame4_1_top_3_1_switch = customtkinter.CTkSwitch(frame4_1_top_3, variable=self.frame4_1_top_3_1_var, command=lambda: self.update_switch_config(self.frame4_1_top_3_1_var, "enemy_statused"), text="Enemy Statused", onvalue=True, offvalue=False)
         self.frame4_1_top_3_2_switch = customtkinter.CTkSwitch(frame4_1_top_3, variable=self.frame4_1_top_3_2_var, command=lambda: self.update_switch_config(self.frame4_1_top_3_2_var, "placeholder"), text="placeholder", onvalue=True, offvalue=False)
         self.frame4_1_top_3_3_switch = customtkinter.CTkSwitch(frame4_1_top_3, variable=self.frame4_1_top_3_3_var, command=lambda: self.update_switch_config(self.frame4_1_top_3_3_var, "placeholder"), text="placeholder", onvalue=True, offvalue=False)
         self.frame4_1_top_3_4_switch = customtkinter.CTkSwitch(frame4_1_top_3, variable=self.frame4_1_top_3_4_var, command=lambda: self.update_switch_config(self.frame4_1_top_3_4_var, "placeholder"), text="placeholder", onvalue=True, offvalue=False)
+        
+        self.widget_dict["switch_enemy_statused"] = self.frame4_1_top_3_1_switch
         
 
         self.frame4_1_top_3_1_switch.pack(side=tk.TOP, anchor=tk.W, padx=1)

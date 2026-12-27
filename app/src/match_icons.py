@@ -686,6 +686,9 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
     while not stop_event.is_set():
         status = "wait"
         while not stop_event.is_set():
+            if custom_utils.is_enemy_statused():
+                log.debug("Enemy statused toggled on mid-wait; falling back to visual settle")
+                return None
             if not monitor.is_running:
                 log.warning("Audio monitor stopped mid-wait; falling back to visual settle")
                 return None
@@ -736,6 +739,7 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
             guard_since = max(guard_since, last_discarded_sfx_ts + 1e-6)
         if (
             monitor.is_running
+            and not custom_utils.is_enemy_statused()
             and monitor.buffer.had_sound_since(guard_since, board_settle.AUDIO_ACTIVE_RMS_THRESHOLD)
             and (time.monotonic() - wait_start) < board_settle.AUDIO_MAX_WAIT_SECONDS
         ):
@@ -786,15 +790,18 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
 def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: List[Icon], has_barriers, source="loop"):
     """Phase 1: audio-first (when enabled) or board-dimming visual settle gate."""
     if custom_utils.is_audio_settle_enabled():
-        audio_res = wait_for_board_ready_audio(
-            stop_event,
-            pokemon_list,
-            icons_list,
-            has_barriers,
-            source=source,
-        )
-        if audio_res is not None:
-            return audio_res
+        if custom_utils.is_enemy_statused():
+            log.debug("Enemy statused enabled; using visual board settle instead of audio")
+        else:
+            audio_res = wait_for_board_ready_audio(
+                stop_event,
+                pokemon_list,
+                icons_list,
+                has_barriers,
+                source=source,
+            )
+            if audio_res is not None:
+                return audio_res
 
     wait_start = time.monotonic()
     fast_swipe = bool(custom_utils.is_fast_swipe())

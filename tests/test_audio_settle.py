@@ -281,6 +281,45 @@ class TestWaitForBoardReadyAudio(unittest.TestCase):
             res = match_icons.wait_for_board_ready_audio(stop_event, [], [], False, source="loop")
         self.assertIsNone(res)
 
+    def test_enemy_statused_bypasses_audio_and_uses_visual_settle(self):
+        match_icons = self._import_match_icons()
+        bright = make_board_with_rows([110] * 6)
+        stop_event = threading.Event()
+
+        with (
+            mock.patch.object(match_icons.custom_utils, "is_audio_settle_enabled", return_value=True),
+            mock.patch.object(match_icons.custom_utils, "is_enemy_statused", return_value=True),
+            mock.patch.object(match_icons.custom_utils, "is_fast_swipe", return_value=True),
+            mock.patch.object(match_icons.custom_utils, "is_meowth_stage", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+            mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+            mock.patch.object(match_icons, "wait_for_board_ready_audio") as mock_audio,
+            mock.patch.object(match_icons.adb_utils, "get_new_screenshot", return_value=bright),
+            mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+            mock.patch.object(match_icons.adb_utils, "crop_board", return_value=bright),
+            mock.patch.object(match_icons.current_run, "last_swipe_timer", None),
+            mock.patch.object(match_icons.current_run, "last_swiped_board_crop", None),
+        ):
+            img, on_stage, _, polls = match_icons.wait_for_board_ready(
+                stop_event, [], [], False, source="loop"
+            )
+        mock_audio.assert_not_called()
+        self.assertTrue(on_stage)
+        self.assertEqual(polls, 1)
+        self.assertIs(img, bright)
+
+    def test_enemy_statused_toggled_mid_wait_returns_none(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor(running=True)
+        stop_event = threading.Event()
+
+        with (
+            mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+            mock.patch.object(match_icons.custom_utils, "is_enemy_statused", return_value=True),
+        ):
+            res = match_icons.wait_for_board_ready_audio(stop_event, [], [], False, source="loop")
+        self.assertIsNone(res)
+
 
 class TestThreadSafeShutdownAndLogging(unittest.TestCase):
     def test_audio_monitor_stop_interrupts_reader_loop_quickly(self):

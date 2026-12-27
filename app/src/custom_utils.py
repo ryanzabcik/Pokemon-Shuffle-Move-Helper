@@ -898,6 +898,9 @@ def is_escalation_battle():
 def is_audio_settle_enabled():
     return bool(config_utils.config_values.get("audio_settle", False))
 
+def is_enemy_statused():
+    return bool(config_utils.config_values.get("enemy_statused", False))
+
 def save_extra_debug_image(points_list, suffix):
     os.makedirs(constants.DEBUG_EXTRA_IMAGE_FOLDER, exist_ok=True)
     if is_survival_mode() and current_run.survival_mode_current_running_path:
