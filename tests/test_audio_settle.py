@@ -117,8 +117,8 @@ class TestBoardDimmingAndAudioWait(unittest.TestCase):
 
         # Normal move: SFX burst then quiet window
         buf.push_rms(90.0, now=1.0)
-        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.3), "wait")
-        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.6), "ready_quiet")
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.6), "wait")
+        self.assertEqual(board_settle.evaluate_audio_wait(buf, 0.5, 1.9), "ready_quiet")
 
         # Disruption move: brief 0.2s dip between combo and disruption SFX stays WAIT
         buf.clear()
