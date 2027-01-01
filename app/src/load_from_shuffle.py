@@ -185,6 +185,9 @@ class TeamLoader(tk.Toplevel):
             else:
                 self.root.disable_switch("survival_mode")
                 self.root.disable_switch("mega_boosted_score")
+                if current_run.current_stage == "037":
+                    self.root.activate_switch("meowth_37")
+                    self.root.disable_switch("has_barriers")
 
             if current_run.current_stage == constants.MEOWTH_COIN_MANIA:
                 current_run.current_stage = "SP_084"
