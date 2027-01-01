@@ -76,6 +76,9 @@ class ExecutionVariable:
         self.last_moves_ocr_value: str = ""
         self.last_score_crop = None
         self.last_score_ocr_value: str = ""
+        self.disruption_countdown: Optional[int] = None
+        self.last_countdown_crop = None
+        self.last_countdown_ocr_value: Optional[int] = None
         self.cached_stage_name_id = None
 
     def clear_survival_variables(self):
@@ -123,6 +126,9 @@ class ExecutionVariable:
         self.last_moves_ocr_value = ""
         self.last_score_crop = None
         self.last_score_ocr_value = ""
+        self.disruption_countdown = None
+        self.last_countdown_crop = None
+        self.last_countdown_ocr_value = None
         self.cached_stage_name_id = None
         if not keep_id and not keep_metal:
             self.pending_move = None

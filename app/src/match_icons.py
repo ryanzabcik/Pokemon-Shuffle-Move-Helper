@@ -313,6 +313,8 @@ def get_stage_parameters(current_screen_image):
 
     futures = {}
     futures["moves"] = _worker_pool.submit(adb_utils.get_moves_left, current_screen_image, True)
+    if not is_timed:
+        futures["countdown"] = _worker_pool.submit(adb_utils.get_disruption_countdown, current_screen_image, True)
     if need_score_ocr:
         futures["score"] = _worker_pool.submit(adb_utils.get_current_score, current_screen_image, True)
     if need_stage_name_ocr:
@@ -321,6 +323,8 @@ def get_stage_parameters(current_screen_image):
         futures["esc_num"] = _worker_pool.submit(adb_utils.get_current_stage_number, current_screen_image)
 
     moves_left = futures["moves"].result()
+    current_run.disruption_countdown = futures["countdown"].result() if "countdown" in futures else None
+    log.debug(f"Disruption countdown: {current_run.disruption_countdown}")
     current_score = futures["score"].result() if "score" in futures else ""
 
     if "stage_name" in futures:
@@ -672,10 +676,10 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
         return None
 
     is_meowth = bool(custom_utils.is_meowth_stage())
-    min_quiet = (
-        board_settle.AUDIO_MEOWTH_MIN_QUIET_SECONDS
-        if is_meowth
-        else board_settle.AUDIO_MIN_QUIET_SECONDS
+    disruption_countdown = current_run.disruption_countdown
+    min_quiet, no_sound_timeout = board_settle.get_audio_settle_delays(
+        is_meowth=is_meowth,
+        disruption_countdown=disruption_countdown,
     )
     wait_start = time.monotonic()
     cycle_start = wait_start
@@ -702,7 +706,7 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
                 now,
                 min_quiet_seconds=min_quiet,
                 rms_threshold=board_settle.AUDIO_ACTIVE_RMS_THRESHOLD,
-                no_sound_timeout=board_settle.AUDIO_NO_SOUND_TIMEOUT,
+                no_sound_timeout=no_sound_timeout,
                 max_wait_seconds=board_settle.AUDIO_MAX_WAIT_SECONDS,
             )
             if status != "wait":
@@ -780,7 +784,8 @@ def wait_for_board_ready_audio(stop_event, pokemon_list: list[Pokemon], icons_li
         elapsed = time.monotonic() - wait_start
         log.debug(
             f"Board settled via audio in {elapsed:.2f}s "
-            f"({captures} capture(s), status={status}, min_row={min_row:.1f})"
+            f"({captures} capture(s), status={status}, min_row={min_row:.1f}, "
+            f"countdown={disruption_countdown}, min_quiet={min_quiet:.2f}s)"
         )
         return img, True, elapsed, captures
 
@@ -806,16 +811,11 @@ def wait_for_board_ready(stop_event, pokemon_list: list[Pokemon], icons_list: Li
     wait_start = time.monotonic()
     fast_swipe = bool(custom_utils.is_fast_swipe())
     is_meowth = bool(custom_utils.is_meowth_stage())
-    use_fast_exit = fast_swipe and not is_meowth
-    if is_meowth:
-        target_initial = board_settle.MEOWTH_INITIAL_DELAY_SECONDS
-        min_quiet = board_settle.MEOWTH_MIN_QUIET_SECONDS
-    elif fast_swipe:
-        target_initial = board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS
-        min_quiet = board_settle.FAST_SWIPE_MIN_QUIET_SECONDS
-    else:
-        target_initial = board_settle.DEFAULT_INITIAL_DELAY_SECONDS
-        min_quiet = board_settle.DEFAULT_MIN_QUIET_SECONDS
+    target_initial, min_quiet, use_fast_exit = board_settle.get_visual_settle_params(
+        is_meowth=is_meowth,
+        fast_swipe=fast_swipe,
+        disruption_countdown=current_run.disruption_countdown,
+    )
 
     if current_run.last_swipe_timer is not None:
         since_swipe = custom_utils.time_difference_in_seconds(current_run.last_swipe_timer)

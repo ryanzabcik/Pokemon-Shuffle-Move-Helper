@@ -16,6 +16,7 @@ from pathlib import Path
 from src import log_utils, file_utils
 import re
 import threading
+from typing import Optional
 from datetime import datetime
 
 log = log_utils.get_logger()
@@ -643,6 +644,83 @@ def get_current_score(original_image, use_cache=False):
         current_run.last_score_crop = crop.copy()
         current_run.last_score_ocr_value = score
     return score
+
+def _ocr_countdown_pill(original_image, r) -> Optional[int]:
+    """Extract the disruption countdown integer from the white rounded pill crop."""
+    crop = original_image[r[1]:r[3], r[0]:r[2]]
+    if crop.size == 0:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    white_mask = cv2.inRange(hsv, np.array([0, 0, 195]), np.array([180, 60, 255]))
+    contours, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    largest = max(contours, key=cv2.contourArea)
+    area = cv2.contourArea(largest)
+    if area < max(100, crop.shape[0] * crop.shape[1] * 0.12):
+        return None
+    px, py, pw, ph = cv2.boundingRect(largest)
+    if pw < 12 or ph < 12:
+        return None
+    aspect = pw / ph
+    if aspect < 0.5 or aspect > 2.6:
+        return None
+
+    pill_mask = np.zeros_like(white_mask)
+    cv2.drawContours(pill_mask, [largest], -1, 255, thickness=cv2.FILLED)
+    k = max(2, min(pw, ph) // 14)
+    eroded_mask = cv2.erode(pill_mask, np.ones((k, k), np.uint8), iterations=1)
+    digit_mask = np.where(
+        (eroded_mask > 0) & ((hsv[:, :, 2] < 185) | (hsv[:, :, 1] > 70)),
+        255,
+        0,
+    ).astype(np.uint8)
+    digit_crop = digit_mask[py:py + ph, px:px + pw]
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(digit_crop)
+    min_comp_area = max(4, (pw * ph) // 200)
+    cleaned = np.zeros_like(digit_crop)
+    for i in range(1, num_labels):
+        x, y, w, h, comp_area = stats[i]
+        touches_border = (x == 0 or y == 0 or x + w >= pw or y + h >= ph)
+        if not touches_border and comp_area >= min_comp_area:
+            cleaned[labels == i] = 255
+    final_mask = cleaned if np.any(cleaned) else digit_crop
+    if cv2.countNonZero(final_mask) < 8:
+        return None
+
+    inv = 255 - final_mask
+    if inv.shape[0] < 64:
+        inv = cv2.resize(inv, (0, 0), fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        _, inv = cv2.threshold(inv, 128, 255, cv2.THRESH_BINARY)
+    inv = cv2.copyMakeBorder(inv, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+
+    for psm in (7, 8, 10, 6):
+        cfg = f"--psm {psm} -c tessedit_char_whitelist=0123456789"
+        res = pytesseract.image_to_string(inv, lang='eng', config=cfg).strip()
+        digits = re.sub(r'\D', '', res)
+        if digits:
+            val = int(digits)
+            if 0 <= val <= 99:
+                return val
+    return None
+
+def get_disruption_countdown(original_image, use_cache=False) -> Optional[int]:
+    r = get_screen().get_position("Countdown")
+    if r is None:
+        return None
+    crop = original_image[r[1]:r[3], r[0]:r[2]]
+    if (
+        use_cache
+        and current_run.last_countdown_ocr_value is not None
+        and board_settle.crops_are_identical(crop, current_run.last_countdown_crop)
+    ):
+        return current_run.last_countdown_ocr_value
+    countdown = _ocr_countdown_pill(original_image, r)
+    if use_cache and countdown is not None:
+        current_run.last_countdown_crop = crop.copy()
+        current_run.last_countdown_ocr_value = countdown
+    return countdown
 
 def get_label(original_image, label, config=""):
     r = get_screen().get_position(label)

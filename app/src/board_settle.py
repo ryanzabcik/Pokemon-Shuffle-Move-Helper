@@ -43,6 +43,8 @@ AUDIO_MEOWTH_MIN_QUIET_SECONDS = 0.95
 AUDIO_NO_SOUND_TIMEOUT = 1.5
 AUDIO_MAX_WAIT_SECONDS = 16.0
 AUDIO_DIM_MAX_RETRIES = 3
+AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS = 1.0
+VISUAL_DISRUPTION_EXTRA_QUIET_SECONDS = 0.8
 
 
 class SettleDecision(Enum):
@@ -177,6 +179,46 @@ def is_board_fully_dimmed(
 ) -> bool:
     """Return True if the entire board is dimmed (active combo / clearing / clear screen)."""
     return float(np.mean(compute_row_corner_means(board_img))) < threshold
+
+
+def is_disruption_imminent(disruption_countdown: Optional[int]) -> bool:
+    """Return True when the opponent disruption countdown is 0 or 1."""
+    return disruption_countdown is not None and disruption_countdown <= 1
+
+
+def get_audio_settle_delays(
+    is_meowth: bool = False,
+    disruption_countdown: Optional[int] = None,
+) -> tuple[float, float]:
+    """Return (min_quiet_seconds, no_sound_timeout) adjusted for imminent disruption."""
+    min_quiet = AUDIO_MEOWTH_MIN_QUIET_SECONDS if is_meowth else AUDIO_MIN_QUIET_SECONDS
+    no_sound_timeout = AUDIO_NO_SOUND_TIMEOUT
+    if is_disruption_imminent(disruption_countdown):
+        min_quiet += AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS
+        no_sound_timeout = max(no_sound_timeout, min_quiet)
+    return min_quiet, no_sound_timeout
+
+
+def get_visual_settle_params(
+    is_meowth: bool = False,
+    fast_swipe: bool = False,
+    disruption_countdown: Optional[int] = None,
+) -> tuple[float, float, bool]:
+    """Return (target_initial, min_quiet_seconds, use_fast_exit) for visual settle."""
+    use_fast_exit = fast_swipe and not is_meowth
+    if is_meowth:
+        target_initial = MEOWTH_INITIAL_DELAY_SECONDS
+        min_quiet = MEOWTH_MIN_QUIET_SECONDS
+    elif fast_swipe:
+        target_initial = FAST_SWIPE_INITIAL_DELAY_SECONDS
+        min_quiet = FAST_SWIPE_MIN_QUIET_SECONDS
+    else:
+        target_initial = DEFAULT_INITIAL_DELAY_SECONDS
+        min_quiet = DEFAULT_MIN_QUIET_SECONDS
+    if is_disruption_imminent(disruption_countdown):
+        use_fast_exit = False
+        min_quiet += VISUAL_DISRUPTION_EXTRA_QUIET_SECONDS
+    return target_initial, min_quiet, use_fast_exit
 
 
 def evaluate_audio_wait(

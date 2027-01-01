@@ -320,6 +320,160 @@ class TestWaitForBoardReadyAudio(unittest.TestCase):
             res = match_icons.wait_for_board_ready_audio(stop_event, [], [], False, source="loop")
         self.assertIsNone(res)
 
+    def test_audio_settle_uses_countdown_adjusted_delays(self):
+        match_icons = self._import_match_icons()
+        monitor = self._make_fake_monitor()
+        bright = make_board_with_rows([110] * 6)
+        stop_event = threading.Event()
+
+        for countdown, expected_quiet, expected_timeout in (
+            (1, board_settle.AUDIO_MIN_QUIET_SECONDS + board_settle.AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS, max(board_settle.AUDIO_NO_SOUND_TIMEOUT, board_settle.AUDIO_MIN_QUIET_SECONDS + board_settle.AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS)),
+            (2, board_settle.AUDIO_MIN_QUIET_SECONDS, board_settle.AUDIO_NO_SOUND_TIMEOUT),
+            (None, board_settle.AUDIO_MIN_QUIET_SECONDS, board_settle.AUDIO_NO_SOUND_TIMEOUT),
+        ):
+            with (
+                mock.patch.object(match_icons, "ensure_audio_monitor_started", return_value=monitor),
+                mock.patch.object(match_icons.adb_utils, "get_new_screenshot", return_value=bright),
+                mock.patch.object(match_icons.adb_utils, "has_icon_match", return_value=True),
+                mock.patch.object(match_icons.adb_utils, "crop_board", return_value=bright),
+                mock.patch.object(match_icons.custom_utils, "is_check_drops_enabled", return_value=False),
+                mock.patch.object(match_icons.custom_utils, "is_tapper_active", return_value=False),
+                mock.patch.object(match_icons.custom_utils, "is_meowth_stage", return_value=False),
+                mock.patch.object(match_icons.current_run, "disruption_countdown", countdown),
+                mock.patch.object(match_icons.board_settle, "evaluate_audio_wait", return_value="ready_quiet") as mock_eval,
+            ):
+                img, on_stage, _, caps = match_icons.wait_for_board_ready_audio(
+                    stop_event, [], [], False, source="loop"
+                )
+            self.assertTrue(on_stage)
+            self.assertEqual(caps, 1)
+            self.assertIs(img, bright)
+            self.assertAlmostEqual(mock_eval.call_args.kwargs["min_quiet_seconds"], expected_quiet)
+            self.assertAlmostEqual(mock_eval.call_args.kwargs["no_sound_timeout"], expected_timeout)
+
+
+class TestDisruptionCountdownAndDelays(unittest.TestCase):
+    def _import_adb_utils(self):
+        fake_adbutils = types.ModuleType("adbutils")
+        fake_adbutils.AdbDevice = object
+
+        class _DummyClient:
+            def __init__(self, *a, **kw):
+                pass
+            def server_kill(self):
+                pass
+            def device_list(self):
+                return []
+            def device(self):
+                raise RuntimeError("no device")
+
+        fake_adbutils.AdbClient = _DummyClient
+        prev = sys.modules.get("adbutils")
+        if "src.adb_utils" not in sys.modules:
+            sys.modules["adbutils"] = fake_adbutils
+        try:
+            with mock.patch("time.sleep"):
+                from src import adb_utils
+            return adb_utils
+        finally:
+            if prev is not None:
+                sys.modules["adbutils"] = prev
+            else:
+                sys.modules.pop("adbutils", None)
+
+    def _make_countdown_pill_image(self, text: str, text_color=(15, 15, 15)):
+        import cv2
+
+        img = np.full((90, 120, 3), (80, 140, 180), dtype=np.uint8)
+        cv2.ellipse(img, (60, 45), (42, 34), 0, 0, 360, (255, 255, 255), -1)
+        font = cv2.FONT_HERSHEY_DUPLEX
+        scale = 1.4 if len(text) == 1 else 1.15
+        thickness = 3
+        (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
+        tx = 60 - tw // 2
+        ty = 45 + th // 2
+        cv2.putText(img, text, (tx, ty), font, scale, text_color, thickness, cv2.LINE_AA)
+        return img
+
+    def test_is_disruption_imminent_and_delay_helpers(self):
+        for cd in (None, 3, 2):
+            self.assertFalse(board_settle.is_disruption_imminent(cd))
+            q, t = board_settle.get_audio_settle_delays(is_meowth=False, disruption_countdown=cd)
+            self.assertAlmostEqual(q, board_settle.AUDIO_MIN_QUIET_SECONDS)
+            self.assertAlmostEqual(t, board_settle.AUDIO_NO_SOUND_TIMEOUT)
+            qm, tm = board_settle.get_audio_settle_delays(is_meowth=True, disruption_countdown=cd)
+            self.assertAlmostEqual(qm, board_settle.AUDIO_MEOWTH_MIN_QUIET_SECONDS)
+            self.assertAlmostEqual(tm, board_settle.AUDIO_NO_SOUND_TIMEOUT)
+            init, vq, fast_exit = board_settle.get_visual_settle_params(is_meowth=False, fast_swipe=True, disruption_countdown=cd)
+            self.assertAlmostEqual(init, board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS)
+            self.assertAlmostEqual(vq, board_settle.FAST_SWIPE_MIN_QUIET_SECONDS)
+            self.assertTrue(fast_exit)
+
+        for cd in (1, 0):
+            self.assertTrue(board_settle.is_disruption_imminent(cd))
+            q, t = board_settle.get_audio_settle_delays(is_meowth=False, disruption_countdown=cd)
+            expected_q = board_settle.AUDIO_MIN_QUIET_SECONDS + board_settle.AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS
+            self.assertAlmostEqual(q, expected_q)
+            self.assertAlmostEqual(t, max(board_settle.AUDIO_NO_SOUND_TIMEOUT, expected_q))
+
+            qm, tm = board_settle.get_audio_settle_delays(is_meowth=True, disruption_countdown=cd)
+            expected_qm = board_settle.AUDIO_MEOWTH_MIN_QUIET_SECONDS + board_settle.AUDIO_DISRUPTION_EXTRA_QUIET_SECONDS
+            self.assertAlmostEqual(qm, expected_qm)
+            self.assertAlmostEqual(tm, max(board_settle.AUDIO_NO_SOUND_TIMEOUT, expected_qm))
+
+            init, vq, fast_exit = board_settle.get_visual_settle_params(is_meowth=False, fast_swipe=True, disruption_countdown=cd)
+            self.assertAlmostEqual(init, board_settle.FAST_SWIPE_INITIAL_DELAY_SECONDS)
+            self.assertAlmostEqual(vq, board_settle.FAST_SWIPE_MIN_QUIET_SECONDS + board_settle.VISUAL_DISRUPTION_EXTRA_QUIET_SECONDS)
+            self.assertFalse(fast_exit)
+
+            init_d, vq_d, fast_exit_d = board_settle.get_visual_settle_params(is_meowth=False, fast_swipe=False, disruption_countdown=cd)
+            self.assertAlmostEqual(init_d, board_settle.DEFAULT_INITIAL_DELAY_SECONDS)
+            self.assertAlmostEqual(vq_d, board_settle.DEFAULT_MIN_QUIET_SECONDS + board_settle.VISUAL_DISRUPTION_EXTRA_QUIET_SECONDS)
+            self.assertFalse(fast_exit_d)
+
+            init_m, vq_m, fast_exit_m = board_settle.get_visual_settle_params(is_meowth=True, fast_swipe=True, disruption_countdown=cd)
+            self.assertAlmostEqual(init_m, board_settle.MEOWTH_INITIAL_DELAY_SECONDS)
+            self.assertAlmostEqual(vq_m, board_settle.MEOWTH_MIN_QUIET_SECONDS + board_settle.VISUAL_DISRUPTION_EXTRA_QUIET_SECONDS)
+            self.assertFalse(fast_exit_m)
+
+    def test_ocr_countdown_pill_reads_dark_red_and_double_digits(self):
+        adb_utils = self._import_adb_utils()
+        cases = [
+            ("1", (15, 15, 15), 1),
+            ("2", (15, 15, 15), 2),
+            ("3", (20, 20, 220), 3),
+            ("10", (15, 15, 15), 10),
+        ]
+        for text, color, expected in cases:
+            img = self._make_countdown_pill_image(text, text_color=color)
+            val = adb_utils._ocr_countdown_pill(img, (0, 0, 120, 90))
+            self.assertEqual(val, expected, f"Failed for text={text!r}, color={color}")
+
+    def test_ocr_countdown_pill_skips_tesseract_when_no_pill(self):
+        adb_utils = self._import_adb_utils()
+        no_pill = np.full((90, 120, 3), (80, 140, 180), dtype=np.uint8)
+        with mock.patch.object(adb_utils.pytesseract, "image_to_string") as mock_ocr:
+            val = adb_utils._ocr_countdown_pill(no_pill, (0, 0, 120, 90))
+        self.assertIsNone(val)
+        mock_ocr.assert_not_called()
+
+    def test_get_disruption_countdown_uses_cache(self):
+        adb_utils = self._import_adb_utils()
+        img = self._make_countdown_pill_image("2")
+        fake_screen = types.SimpleNamespace(get_position=lambda name: (0, 0, 120, 90) if name == "Countdown" else None)
+
+        with (
+            mock.patch.object(adb_utils, "get_screen", return_value=fake_screen),
+            mock.patch.object(adb_utils.current_run, "last_countdown_crop", None),
+            mock.patch.object(adb_utils.current_run, "last_countdown_ocr_value", None),
+            mock.patch.object(adb_utils, "_ocr_countdown_pill", return_value=2) as mock_ocr,
+        ):
+            first = adb_utils.get_disruption_countdown(img, use_cache=True)
+            second = adb_utils.get_disruption_countdown(img, use_cache=True)
+        self.assertEqual(first, 2)
+        self.assertEqual(second, 2)
+        self.assertEqual(mock_ocr.call_count, 1)
+
 
 class TestThreadSafeShutdownAndLogging(unittest.TestCase):
     def test_audio_monitor_stop_interrupts_reader_loop_quickly(self):

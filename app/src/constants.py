@@ -90,6 +90,7 @@ RESOLUTIONS = {
         "Stage": (45, 225, 320, 285),
         "Score": (45, 385, 320, 450),
         "MovesLeft": (45, 1285, 390, 1375),
+        "Countdown": (390, 667, 550, 787),
     },
     "1080x2160": {
         # Stage Selection
@@ -105,6 +106,7 @@ RESOLUTIONS = {
         "Stage": (35, 140, 240, 185),
         "Score": (35, 260, 240, 305),
         "MovesLeft": (35, 775, 300, 845),
+        "Countdown": (295, 313, 415, 403),
     },
     "1600x900": {
         "CompleteScreen": (0, 0, 900, 1600),
@@ -140,6 +142,7 @@ RESOLUTIONS = {
         "StageName": (581, 546, 890, 586),
         "Score": (32, 187, 200, 222),
         "MovesLeft": (39, 551, 240, 620),
+        "Countdown": (247, 172, 347, 247),
         "EndStageScore": (103, 661, 832, 720),
         "EndStageCoins": (511, 627, 607, 673),
         "Drops": (613, 449, 892, 538),
@@ -177,6 +180,7 @@ RESOLUTIONS = {
         "StageName": (680, 990, 1068, 1040),
         "Score": (35, 367, 240, 414),
         "MovesLeft": (35, 995, 288, 1075),
+        "Countdown": (295, 535, 415, 625),
         "EndStageScore": (124, 999, 998, 1078),
         "EndStageCoins": (613, 954, 728, 1015),
         "Drops": (736, 716, 1070, 835),
@@ -214,6 +218,7 @@ RESOLUTIONS = {
         "StageName": (1190, 780, 1580, 835),
         "Score": (525, 189, 735, 237),
         "MovesLeft": (525, 790, 780, 867),
+        "Countdown": (786, 312, 909, 404),
         "EndStageScore": (613, 856, 1508, 932),
         "EndStageCoins": (1114, 812, 1232, 872),
         "Drops": (1239, 581, 1582, 697),
