@@ -939,7 +939,13 @@ class ImageSelectorApp():
 
                 needs_settle = (
                     not custom_utils.is_timed_stage()
-                    and (current_run.last_swipe_timer is not None or current_run.is_combo_active)
+                    and (
+                        (
+                            current_run.last_swipe_timer is not None
+                            and (current_run.last_execution_swiped or current_run.tapper_used_last_turn)
+                        )
+                        or current_run.is_combo_active
+                    )
                 )
                 if needs_settle:
                     icons_list = match_icons.load_icon_classes(pokemons_list, has_barriers)
